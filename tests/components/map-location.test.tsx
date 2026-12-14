@@ -106,7 +106,7 @@ describe('Real GPS & MapScreen Nearby Help', () => {
     const directionsLinks = screen.getAllByRole('link', { name: /Directions to/i });
     expect(directionsLinks[0]).toHaveAttribute(
       'href',
-      'https://www.google.com/maps/dir/?api=1&destination=12.972,77.595',
+      'https://www.google.com/maps/dir/?api=1&origin=12.9716,77.5946&destination=12.972,77.595',
     );
 
     // Direct service test when all providers return HTTP 503

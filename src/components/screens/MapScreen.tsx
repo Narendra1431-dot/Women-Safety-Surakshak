@@ -1,8 +1,17 @@
 import {
   AlertTriangle,
+  Ambulance,
+  Bookmark,
+  Bus,
   Compass,
+  Croissant,
+  Cross,
   Crosshair,
   ExternalLink,
+  Flame,
+  Fuel,
+  Heart,
+  HeartHandshake,
   Layers,
   Loader2,
   MapPin,
@@ -11,14 +20,21 @@ import {
   Minus,
   Navigation,
   PhoneCall,
+  Pill,
   Plus,
   Radar,
   RefreshCw,
   RotateCw,
   Search,
+  Shield,
   ShieldAlert,
+  ShoppingBag,
+  ShoppingCart,
+  Stethoscope,
+  Store,
   ThumbsDown,
   ThumbsUp,
+  Utensils,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -33,6 +49,7 @@ import {
   UNSAFE_AREA_CATEGORIES,
   UNSAFE_CATEGORY_LABEL_KEY,
 } from '@/constants/map';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { evaluateRouteDeviation } from '@/services/automation/automation.engine';
 import {
   buildDirectionsUrl,
@@ -83,6 +100,48 @@ function formatDistanceLabel(distanceKm: number): string {
   }
   return `${distanceKm.toFixed(1)} km`;
 }
+
+function renderCategoryIcon(category: HelpCategory | undefined, className = 'h-3.5 w-3.5'): React.JSX.Element {
+  switch (category) {
+    case 'police':
+      return <Shield className={className} />;
+    case 'hospital':
+    case 'government_hospital':
+    case 'private_hospital':
+      return <Cross className={className} />;
+    case 'clinic':
+      return <Stethoscope className={className} />;
+    case 'fire_station':
+      return <Flame className={className} />;
+    case 'pharmacy':
+      return <Pill className={className} />;
+    case 'medical_shop':
+      return <ShoppingBag className={className} />;
+    case 'ambulance':
+      return <Ambulance className={className} />;
+    case 'women_help_centre':
+      return <HeartHandshake className={className} />;
+    case 'emergency_support':
+      return <Heart className={className} />;
+    case 'grocery':
+      return <ShoppingCart className={className} />;
+    case 'shop':
+      return <Store className={className} />;
+    case 'bakery':
+      return <Croissant className={className} />;
+    case 'restaurant':
+      return <Utensils className={className} />;
+    case 'petrol_station':
+      return <Fuel className={className} />;
+    case 'public_transport':
+      return <Bus className={className} />;
+    default:
+      return <MapPin className={className} />;
+  }
+}
+
+const RADIUS_OPTIONS_KM = [2, 5, 10, 15, 20] as const;
+const SAVED_PLACES_STORAGE_KEY = 'ws_saved_nearby_places';
 
 export function MapScreen({
   defaultOpenHelp = false,
@@ -137,9 +196,31 @@ export function MapScreen({
   const [nearbyLastUpdatedAt, setNearbyLastUpdatedAt] = useState<number | null>(null);
   const [selectedPlace, setSelectedPlace] = useState<NearbyPlace | null>(null);
   const [nearbyVisibleCount, setNearbyVisibleCount] = useState(25);
+  const [savedPlaceIds, setSavedPlaceIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_PLACES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [refreshingGps, setRefreshingGps] = useState(false);
   const autoGpsRequestedRef = useRef(false);
   const nearbyRadiusMeters = useSafetySettingsStore((s) => s.nearbyHelpRadiusMeters);
+  const updateSafetySettings = useSafetySettingsStore((s) => s.updateSettings);
+
+  const toggleSavedPlace = useCallback((placeId: string) => {
+    setSavedPlaceIds((prev) => {
+      const next = prev.includes(placeId) ? prev.filter((id) => id !== placeId) : [...prev, placeId];
+      try {
+        localStorage.setItem(SAVED_PLACES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
 
   const refreshGps = useCallback(async (): Promise<void> => {
     setRefreshingGps(true);
@@ -687,6 +768,7 @@ export function MapScreen({
               const x = Math.max(10, Math.min(90, 50 + dLng));
               const y = Math.max(14, Math.min(86, 50 - dLat));
               const color = place.category ? HELP_CATEGORY_COLORS[place.category] : '#1890FF';
+              const isSelected = selectedPlace?.id === place.id;
               return (
                 <button
                   key={place.id}
@@ -696,14 +778,16 @@ export function MapScreen({
                     setSelectedPlace(place);
                   }}
                   style={{ left: `${x}%`, top: `${y}%` }}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow cursor-pointer"
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow cursor-pointer transition-transform ${
+                    isSelected ? 'scale-125 ring-4 ring-shakti-purple/80 z-10' : ''
+                  }`}
                   title={`${place.name} (${formatDistanceLabel(place.distanceKm)})`}
                 >
                   <span
-                    className="h-full w-full rounded-full flex items-center justify-center text-[10px] font-bold"
+                    className="h-full w-full rounded-full flex items-center justify-center text-[10px] font-bold text-white"
                     style={{ backgroundColor: color }}
                   >
-                    <MapPin className="h-3.5 w-3.5 text-white" />
+                    {renderCategoryIcon(place.category, 'h-3.5 w-3.5')}
                   </span>
                 </button>
               );
@@ -905,15 +989,43 @@ export function MapScreen({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone/15 bg-white px-3.5 py-2.5 text-[11px] dark:border-dark-border dark:bg-charcoal">
-            <span className="font-bold text-ink dark:text-off-white">
-              Surrounding Locations ({nearbyRadiusMeters / 1000} km radius)
-            </span>
-            <span className="text-stone dark:text-dark-text-secondary">
-              {nearbyLastUpdatedAt
-                ? `${nearbyPlaces.length > 0 ? 'Nearby locations found.' : 'No nearby assistance locations found in this area.'} • Updated ${formatTimestamp(new Date(nearbyLastUpdatedAt))}`
-                : 'Uses your current GPS'}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-shakti-purple/25 bg-white px-3.5 py-2.5 text-[11px] dark:bg-[#140f24]">
+            <div>
+              <p className="font-bold text-ink dark:text-off-white">
+                Nearby Locations ({nearbyRadiusMeters / 1000} km radius)
+              </p>
+              <p className="text-[11px] text-stone dark:text-purple-200/75">
+                Find police, hospitals, shops and more around you.
+              </p>
+              <p className="mt-0.5 text-[10px] text-stone dark:text-dark-text-secondary">
+                {nearbyLastUpdatedAt
+                  ? `${nearbyPlaces.length} results • Updated ${formatTimestamp(new Date(nearbyLastUpdatedAt))}`
+                  : 'Uses your current GPS'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1" aria-label="Search radius">
+              {RADIUS_OPTIONS_KM.map((km) => {
+                const active = nearbyRadiusMeters === km * 1000;
+                return (
+                  <button
+                    key={km}
+                    type="button"
+                    onClick={() =>
+                      updateSafetySettings({
+                        nearbyHelpRadiusMeters: (km * 1000) as 2000 | 5000 | 10000 | 15000 | 20000,
+                      })
+                    }
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                      active
+                        ? 'bg-shakti-purple text-white'
+                        : 'border border-shakti-purple/25 bg-off-white text-stone dark:bg-charcoal dark:text-purple-200'
+                    }`}
+                  >
+                    {km}km
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex gap-2">
@@ -923,26 +1035,33 @@ export function MapScreen({
                 value={nearbySearch}
                 onChange={(e) => setNearbySearch(e.target.value)}
                 placeholder="Search emergency services..."
-                className="w-full rounded-xl border border-stone/20 bg-white pl-9 pr-3 py-2 text-xs dark:border-dark-border dark:bg-charcoal dark:text-off-white"
+                className="w-full rounded-xl border border-shakti-purple/25 bg-white pl-9 pr-3 py-2 text-xs dark:bg-[#140f24] dark:text-off-white"
               />
             </div>
             <button
               type="button"
               onClick={() => void loadNearbyHelp()}
-              className="rounded-xl border border-stone/20 bg-white px-3 py-2 text-xs font-semibold dark:border-dark-border dark:bg-charcoal cursor-pointer"
+              className="rounded-xl border border-shakti-purple/25 bg-white px-3 py-2 text-xs font-semibold dark:bg-[#140f24] cursor-pointer"
             >
               Refresh
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex items-center justify-between text-xs font-bold text-ink dark:text-off-white">
+            <span>Nearby Places (All Categories)</span>
+            <span className="rounded-full bg-shakti-purple/15 px-2.5 py-0.5 text-[11px] text-shakti-purple dark:text-purple-300">
+              {nearbyPlaces.length}
+            </span>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap">
             <button
               type="button"
               onClick={() => setHelpCategory('all')}
-              className={`min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+              className={`inline-flex shrink-0 min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
                 helpCategory === 'all'
                   ? 'bg-shakti-purple text-white'
-                  : 'bg-white text-stone border border-stone/20 dark:bg-charcoal dark:border-dark-border dark:text-dark-text-secondary'
+                  : 'bg-white text-stone border border-shakti-purple/20 dark:bg-[#140f24] dark:text-purple-200/80'
               }`}
             >
               All
@@ -952,33 +1071,47 @@ export function MapScreen({
                 key={cat}
                 type="button"
                 onClick={() => setHelpCategory(cat)}
-                className={`min-h-9 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                className={`inline-flex shrink-0 min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
                   helpCategory === cat
                     ? 'bg-shakti-purple text-white'
-                    : 'bg-white text-stone border border-stone/20 dark:bg-charcoal dark:border-dark-border dark:text-dark-text-secondary'
+                    : 'bg-white text-stone border border-shakti-purple/20 dark:bg-[#140f24] dark:text-purple-200/80'
                 }`}
               >
+                <span style={{ color: helpCategory === cat ? '#ffffff' : HELP_CATEGORY_COLORS[cat] }}>
+                  {renderCategoryIcon(cat, 'h-3.5 w-3.5')}
+                </span>
                 {t(HELP_CATEGORY_LABEL_KEY[cat])}
               </button>
             ))}
           </div>
 
           {!currentLocation ? (
-            <div className="rounded-2xl border border-stone/20 bg-white p-5 text-center dark:border-dark-border dark:bg-charcoal">
+            <div className="rounded-2xl border border-shakti-purple/25 bg-white p-5 text-center dark:bg-[#140f24]">
               <p className="text-sm font-bold text-ink dark:text-off-white">{gpsStatusSummary}</p>
               <p className="mt-1 text-xs text-stone dark:text-dark-text-secondary">
                 {gpsStatus === 'permission_denied'
                   ? 'Location permission is required to find nearby assistance.'
                   : 'Please enable location services.'}
               </p>
-              <button
-                type="button"
-                onClick={() => void refreshGps()}
-                className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
-              >
-                <RefreshCw className="h-4 w-4" />
-                {t('radar.refreshGps')}
-              </button>
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshGps()}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  {t('radar.refreshGps')}
+                </button>
+                {gpsStatus === 'permission_denied' && isAndroidNativeApp() && (
+                  <button
+                    type="button"
+                    onClick={() => void SurakshakNative.openAppSettings()}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-shakti-purple/40 px-4 py-2 text-xs font-bold text-shakti-purple dark:text-purple-300 cursor-pointer"
+                  >
+                    Open App Settings
+                  </button>
+                )}
+              </div>
             </div>
           ) : nearbyLoading && nearbyPlaces.length === 0 ? (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-stone/15 bg-white p-6 text-xs font-semibold text-stone dark:border-dark-border dark:bg-charcoal dark:text-dark-text-secondary">
@@ -998,22 +1131,31 @@ export function MapScreen({
               </button>
             </div>
           ) : nearbyPlaces.length === 0 ? (
-            <div className="rounded-2xl border border-stone/15 bg-white p-6 text-center text-xs text-stone dark:border-dark-border dark:bg-charcoal dark:text-dark-text-secondary">
-              {t('location.noPlacesFound')}
+            <div className="rounded-2xl border border-shakti-purple/25 bg-white p-6 text-center text-xs text-stone dark:bg-[#140f24] dark:text-dark-text-secondary">
+              <p>No nearby locations found within {nearbyRadiusMeters / 1000} km.</p>
+              {nearbyRadiusMeters < 20000 && (
+                <button
+                  type="button"
+                  onClick={() => updateSafetySettings({ nearbyHelpRadiusMeters: 20000 })}
+                  className="mt-3 inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Expand Search to 20 km
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-2.5">
               {selectedPlace && (
                 <div
                   data-testid="selected-nearby-place"
-                  className="rounded-2xl border border-shakti-purple/35 bg-shakti-purple/5 p-4 dark:bg-shakti-purple/10"
+                  className="rounded-2xl border border-shakti-purple/40 bg-shakti-purple/10 p-4 dark:bg-[#1b1330]"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-sm font-extrabold text-ink dark:text-off-white">
                         {selectedPlace.name}
                       </p>
-                      <p className="mt-0.5 text-[11px] font-semibold text-shakti-purple">
+                      <p className="mt-0.5 text-[11px] font-semibold text-shakti-purple dark:text-purple-300">
                         {selectedPlace.category ? t(HELP_CATEGORY_LABEL_KEY[selectedPlace.category]) : ''} ·{' '}
                         {formatDistanceLabel(selectedPlace.distanceKm)}
                       </p>
@@ -1031,12 +1173,10 @@ export function MapScreen({
                   <p className="mt-1 font-mono text-[11px] text-stone dark:text-dark-text-secondary">
                     {selectedPlace.latitude.toFixed(5)}, {selectedPlace.longitude.toFixed(5)} (static map coordinates)
                   </p>
-                  {selectedPlace.phoneNumber && (
-                    <p className="mt-1 font-mono text-xs font-bold text-primary-red">
-                      Tel: {selectedPlace.phoneNumber}
-                    </p>
-                  )}
-                  <div className="mt-3 flex gap-2">
+                  <p className="mt-1 font-mono text-xs font-semibold text-ink dark:text-purple-200">
+                    {selectedPlace.phoneNumber ? `Contact: ${selectedPlace.phoneNumber}` : 'Phone number unavailable'}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
                     {selectedPlace.phoneNumber && (
                       <button
                         type="button"
@@ -1048,78 +1188,122 @@ export function MapScreen({
                       </button>
                     )}
                     <a
-                      href={buildDirectionsUrl(selectedPlace.latitude, selectedPlace.longitude)}
+                      href={buildDirectionsUrl(
+                        selectedPlace.latitude,
+                        selectedPlace.longitude,
+                        currentLocation?.latitude,
+                        currentLocation?.longitude,
+                      )}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-shakti-purple px-3 py-2 text-xs font-bold text-white"
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-gradient-to-r from-shakti-purple to-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow"
                     >
                       <Navigation className="h-3.5 w-3.5" />
-                      {t('location.directions')}
+                      GET DIRECTIONS (LIVE LOCATION)
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => toggleSavedPlace(selectedPlace.id)}
+                      className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${
+                        savedPlaceIds.includes(selectedPlace.id)
+                          ? 'border-shakti-purple bg-shakti-purple/20 text-shakti-purple dark:text-purple-200'
+                          : 'border-shakti-purple/30 text-stone dark:text-purple-200'
+                      }`}
+                    >
+                      <Bookmark className="h-3.5 w-3.5" />
+                      {savedPlaceIds.includes(selectedPlace.id) ? 'SAVED' : 'SAVE'}
+                    </button>
                   </div>
                 </div>
               )}
 
-              {nearbyPlaces.slice(0, nearbyVisibleCount).map((place) => (
-                <div
-                  key={place.id}
-                  onClick={() => setSelectedPlace(place)}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal cursor-pointer hover:border-shakti-purple/30"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-sm font-bold text-ink dark:text-off-white">
-                        {place.name}
-                      </p>
-                      {place.category && (
-                        <span className="shrink-0 rounded-md bg-off-white px-2 py-0.5 text-[10px] font-bold text-shakti-purple dark:bg-near-black">
-                          {t(HELP_CATEGORY_LABEL_KEY[place.category])}
-                        </span>
-                      )}
-                      {place.isOpen && (
-                        <span className="shrink-0 text-[11px] font-bold text-forest-green">
-                          24x7
-                        </span>
-                      )}
+              {nearbyPlaces.slice(0, nearbyVisibleCount).map((place) => {
+                const isSaved = savedPlaceIds.includes(place.id);
+                const catColor = place.category ? HELP_CATEGORY_COLORS[place.category] : '#722ED1';
+                return (
+                  <div
+                    key={place.id}
+                    onClick={() => setSelectedPlace(place)}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-shakti-purple/20 bg-white p-4 dark:bg-[#140f24] cursor-pointer hover:border-shakti-purple/45"
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span
+                        className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
+                        style={{ backgroundColor: catColor }}
+                      >
+                        {renderCategoryIcon(place.category, 'h-4 w-4')}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate text-sm font-bold text-ink dark:text-off-white">
+                            {place.name}
+                          </p>
+                          {place.category && (
+                            <span className="shrink-0 rounded-md bg-off-white px-2 py-0.5 text-[10px] font-bold text-shakti-purple dark:bg-near-black dark:text-purple-300">
+                              {t(HELP_CATEGORY_LABEL_KEY[place.category])}
+                            </span>
+                          )}
+                          {place.isOpen && (
+                            <span className="shrink-0 text-[11px] font-bold text-forest-green">
+                              24x7
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-stone dark:text-purple-200/75 tabular-nums">
+                          {place.address} · {formatDistanceLabel(place.distanceKm)}
+                          {place.openingHoursText ? ` · ${place.openingHoursText}` : ''}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[10px] text-stone/80 dark:text-dark-text-secondary">
+                          {place.latitude.toFixed(5)}, {place.longitude.toFixed(5)}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] font-semibold text-stone dark:text-purple-200">
+                          {place.phoneNumber ? `Tel: ${place.phoneNumber}` : 'Phone number unavailable'}
+                        </p>
+                      </div>
                     </div>
-                    <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary tabular-nums">
-                      {place.address} · {formatDistanceLabel(place.distanceKm)}
-                      {place.openingHoursText ? ` · ${place.openingHoursText}` : ''}
-                    </p>
-                    <p className="mt-0.5 font-mono text-[10px] text-stone/80 dark:text-dark-text-secondary">
-                      {place.latitude.toFixed(5)}, {place.longitude.toFixed(5)}
-                    </p>
-                    {place.phoneNumber && (
-                      <p className="mt-0.5 font-mono text-[11px] font-semibold text-primary-red">
-                        Tel: {place.phoneNumber}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    {place.phoneNumber && (
+                    <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        onClick={() => void placeCall(place.phoneNumber!)}
-                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary-red/10 text-primary-red hover:bg-primary-red/20 cursor-pointer"
-                        title={`Call ${place.phoneNumber}`}
-                        aria-label={`Call ${place.name}`}
+                        onClick={() => toggleSavedPlace(place.id)}
+                        aria-label={isSaved ? `Unsave ${place.name}` : `Save ${place.name}`}
+                        className={`flex h-10 w-10 items-center justify-center rounded-xl border cursor-pointer ${
+                          isSaved
+                            ? 'border-shakti-purple bg-shakti-purple/20 text-shakti-purple dark:text-purple-200'
+                            : 'border-shakti-purple/20 text-stone dark:text-purple-300'
+                        }`}
                       >
-                        <PhoneCall className="h-4 w-4" />
+                        <Bookmark className="h-4 w-4" />
                       </button>
-                    )}
-                    <a
-                      href={buildDirectionsUrl(place.latitude, place.longitude)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex h-11 w-11 items-center justify-center rounded-xl bg-shakti-purple/10 text-shakti-purple hover:bg-shakti-purple/20"
-                      title={t('location.directions')}
-                      aria-label={`Directions to ${place.name}`}
-                    >
-                      <Navigation className="h-4 w-4" />
-                    </a>
+                      {place.phoneNumber && (
+                        <button
+                          type="button"
+                          onClick={() => void placeCall(place.phoneNumber!)}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-red/10 text-primary-red hover:bg-primary-red/20 cursor-pointer"
+                          title={`Call ${place.phoneNumber}`}
+                          aria-label={`Call ${place.name}`}
+                        >
+                          <PhoneCall className="h-4 w-4" />
+                        </button>
+                      )}
+                      <a
+                        href={buildDirectionsUrl(
+                          place.latitude,
+                          place.longitude,
+                          currentLocation?.latitude,
+                          currentLocation?.longitude,
+                        )}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl bg-shakti-purple text-white hover:bg-shakti-purple/90"
+                        title={t('location.directions')}
+                        aria-label={`Directions to ${place.name}`}
+                      >
+                        <Navigation className="h-4 w-4" />
+                      </a>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               {nearbyPlaces.length > nearbyVisibleCount && (
                 <button

@@ -536,8 +536,22 @@ export async function fetchRealNearbyHelpPlaces(
   }
 }
 
-export function buildDirectionsUrl(latitude: number, longitude: number): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`;
+export function buildDirectionsUrl(
+  latitude: number,
+  longitude: number,
+  originLatitude?: number | null,
+  originLongitude?: number | null,
+): string {
+  const originParam =
+    originLatitude !== undefined &&
+    originLatitude !== null &&
+    originLongitude !== undefined &&
+    originLongitude !== null &&
+    Number.isFinite(originLatitude) &&
+    Number.isFinite(originLongitude)
+      ? `&origin=${originLatitude},${originLongitude}`
+      : '';
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${latitude},${longitude}`;
 }
 
 export interface DestinationSearchResult {

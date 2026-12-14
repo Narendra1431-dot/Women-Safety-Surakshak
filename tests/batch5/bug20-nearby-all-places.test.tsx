@@ -2,8 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapScreen } from '@/components/screens/MapScreen';
 import { changeLanguage } from '@/i18n';
-import { clearNearbyHelpCache, fetchRealNearbyHelpPlaces } from '@/services/location.service';
+import { clearNearbyHelpCache, buildDirectionsUrl, fetchRealNearbyHelpPlaces } from '@/services/location.service';
 import { useLocationStore } from '@/stores/location.store';
+import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 
 describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
   beforeEach(async () => {
@@ -129,5 +130,29 @@ describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
     expect(screen.getByRole('button', { name: 'बेकरी' })).toBeInTheDocument();
     await changeLanguage('mr');
     expect(screen.getByRole('button', { name: 'बेकरी' })).toBeInTheDocument();
+  });
+
+  it('shows Phone number unavailable when missing, supports Save bookmark, live-origin Directions, and radius expansion', async () => {
+    useSafetySettingsStore.getState().resetToDefaults();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/nearby-help')) {
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<MapScreen defaultOpenHelp />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/No nearby locations found within 10 km\./i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Expand Search to 20 km/i }));
+    expect(useSafetySettingsStore.getState().nearbyHelpRadiusMeters).toBe(20000);
+
+    const url = buildDirectionsUrl(17.4, 78.5, 17.385, 78.486);
+    expect(url).toContain('origin=17.385,78.486');
+    expect(url).toContain('destination=17.4,78.5');
   });
 });

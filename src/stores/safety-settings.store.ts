@@ -52,7 +52,7 @@ export interface ExtendedSafetySettings {
     fire_station: boolean;
     pharmacy: boolean;
   };
-  nearbyHelpRadiusMeters: 2000 | 5000 | 10000;
+  nearbyHelpRadiusMeters: 2000 | 5000 | 10000 | 15000 | 20000;
   nearbyHelpAutoRefresh: boolean;
   // Privacy & Security
   appLockEnabled: boolean;
@@ -212,7 +212,9 @@ export function migrateSafetySettings(raw: unknown): ExtendedSafetySettings {
     nearbyHelpRadiusMeters:
       parsed.nearbyHelpRadiusMeters === 2000 ||
       parsed.nearbyHelpRadiusMeters === 5000 ||
-      parsed.nearbyHelpRadiusMeters === 10000
+      parsed.nearbyHelpRadiusMeters === 10000 ||
+      parsed.nearbyHelpRadiusMeters === 15000 ||
+      parsed.nearbyHelpRadiusMeters === 20000
         ? parsed.nearbyHelpRadiusMeters
         : 5000,
     nearbyHelpAutoRefresh:
