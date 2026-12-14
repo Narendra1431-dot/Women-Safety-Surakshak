@@ -344,6 +344,8 @@ export function IncomingCallOverlay({
   const voiceHoldTimerRef = useRef<number | null>(null);
   const activeCallRef = useRef(false);
   const endedOnceRef = useRef(false);
+  const isTtsSpeakingRef = useRef(false);
+  const lastHandledSpeechRef = useRef<{ text: string; at: number } | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const webRecRef = useRef<any>(null);
   const nativeHandlesRef = useRef<Array<{ remove: () => Promise<void> }>>([]);
@@ -360,10 +362,6 @@ export function IncomingCallOverlay({
     if (speakTimerRef.current !== null) {
       window.clearTimeout(speakTimerRef.current);
       speakTimerRef.current = null;
-    }
-    if (voiceHoldTimerRef.current !== null) {
-      window.clearTimeout(voiceHoldTimerRef.current);
-      voiceHoldTimerRef.current = null;
     }
   }, []);
 
@@ -389,6 +387,10 @@ export function IncomingCallOverlay({
   const endFakeCallSession = useCallback(() => {
     activeCallRef.current = false;
     clearTimers();
+    if (voiceHoldTimerRef.current !== null) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
+    }
     cleanupListenersAndRec();
     setIsListening(false);
     setAvatarState('ENDED');
@@ -416,9 +418,18 @@ export function IncomingCallOverlay({
       return;
     }
     endedOnceRef.current = false;
+    isTtsSpeakingRef.current = false;
+    lastHandledSpeechRef.current = null;
     setAvatarState('INCOMING');
     ctxRef.current = createFakeCallContext(callerName, language);
-  }, [visible, callerName, language, clearTimers, cleanupListenersAndRec]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, callerName, clearTimers, cleanupListenersAndRec]);
+
+  useEffect(() => {
+    if (visible) {
+      ctxRef.current = { ...ctxRef.current, language };
+    }
+  }, [visible, language]);
 
   useEffect(() => {
     if (!visible) return;
@@ -461,13 +472,16 @@ export function IncomingCallOverlay({
     void SurakshakNative.addListener('onTtsState', (ev) => {
       if (!active || !activeCallRef.current) return;
       if (ev.state === 'speaking' && !isMuted && !sosAudioSuppressor.isSuppressed()) {
+        isTtsSpeakingRef.current = true;
         setAvatarState('SPEAKING');
       } else if (ev.state === 'done' || ev.state === 'error') {
+        isTtsSpeakingRef.current = false;
         if (speakTimerRef.current !== null) {
           window.clearTimeout(speakTimerRef.current);
           speakTimerRef.current = null;
         }
         setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        scheduleAutoListen(ctxRef.current.sessionId, 350);
       }
     }).then((h) => {
       if (!active) {
@@ -493,6 +507,19 @@ export function IncomingCallOverlay({
   }, [visible, answered]);
 
   const startListeningRef = useRef<() => Promise<void>>(async () => undefined);
+
+  const scheduleAutoListen = useCallback((sessionId: string, delayMs = 350) => {
+    if (!activeCallRef.current || isMuted || sosAudioSuppressor.isSuppressed()) return;
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+    }
+    autoListenTimerRef.current = window.setTimeout(() => {
+      autoListenTimerRef.current = null;
+      if (activeCallRef.current && !isTtsSpeakingRef.current && ctxRef.current.sessionId === sessionId) {
+        void startListeningRef.current();
+      }
+    }, delayMs);
+  }, [isMuted]);
 
   const pushCallerTurn = useCallback(
     async (
@@ -523,6 +550,7 @@ export function IncomingCallOverlay({
       ]);
 
       if (!isMuted && !sosAudioSuppressor.isSuppressed()) {
+        isTtsSpeakingRef.current = true;
         const res = await speakFakeCallLine(
           line,
           nextContext.language,
@@ -531,15 +559,18 @@ export function IncomingCallOverlay({
           {
             onStart: () => {
               if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+              isTtsSpeakingRef.current = true;
               setAvatarState('SPEAKING');
             },
             onEnd: () => {
               if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+              isTtsSpeakingRef.current = false;
               if (speakTimerRef.current !== null) {
                 window.clearTimeout(speakTimerRef.current);
                 speakTimerRef.current = null;
               }
               setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+              scheduleAutoListen(sessionId, 350);
             },
           },
         );
@@ -549,50 +580,51 @@ export function IncomingCallOverlay({
           if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
           speakTimerRef.current = window.setTimeout(() => {
             if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+            isTtsSpeakingRef.current = false;
             setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+            scheduleAutoListen(sessionId, 350);
           }, 4500);
         } else {
+          isTtsSpeakingRef.current = false;
           setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
           if (res.error) {
             setStatusNote(`${res.error} (showing on-screen dialogue)`);
           }
+          scheduleAutoListen(sessionId, 1200);
         }
       } else {
+        isTtsSpeakingRef.current = false;
         setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
       }
-
-      // Automatically activate speech recognition after caller finishes speaking
-      if (activeCallRef.current && !isMuted) {
-        if (autoListenTimerRef.current !== null) {
-          window.clearTimeout(autoListenTimerRef.current);
-        }
-        autoListenTimerRef.current = window.setTimeout(() => {
-          if (activeCallRef.current && ctxRef.current.sessionId === sessionId) {
-            void startListeningRef.current();
-          }
-        }, 2200);
-      }
     },
-    [isMuted, voiceProfile],
+    [isMuted, voiceProfile, scheduleAutoListen],
   );
 
   const handleUserSpeech = useCallback(
     (spokenText: string) => {
-      if (!activeCallRef.current) return;
+      if (!activeCallRef.current || isTtsSpeakingRef.current) return;
+      const normalized = spokenText.trim();
+      if (!normalized) return;
+      const now = Date.now();
+      const prev = lastHandledSpeechRef.current;
+      if (prev && prev.text === normalized.toLowerCase() && now - prev.at < 1500) {
+        return;
+      }
+      lastHandledSpeechRef.current = { text: normalized.toLowerCase(), at: now };
       clearTimers();
       cleanupListenersAndRec();
       setIsListening(false);
-      setTurns((prev) => [
-        ...prev,
+      setTurns((prevTurns) => [
+        ...prevTurns,
         {
-          id: `user_${Date.now()}`,
+          id: `user_${now}`,
           speaker: 'user',
-          text: spokenText,
-          timestamp: Date.now(),
+          text: normalized,
+          timestamp: now,
         },
       ]);
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-      void pushCallerTurn(spokenText, { isOffline });
+      void pushCallerTurn(normalized, { isOffline });
     },
     [clearTimers, cleanupListenersAndRec, pushCallerTurn],
   );
