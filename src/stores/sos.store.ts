@@ -85,6 +85,7 @@ interface SOSStore {
   };
   executeDialerHandoffOnce: (phone: string) => Promise<DialerHandoffResult | null>;
   setCountdown: (count: number) => void;
+  resetTriggerCount: () => void;
   setSending: (sending: boolean) => void;
   setLastOutcome: (outcome: SOSSendOutcome | null) => void;
   setSirenActive: (active: boolean) => void;
@@ -208,6 +209,13 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
   },
 
   setCountdown: (countdown): void => set({ countdown }),
+  resetTriggerCount: (): void =>
+    set((s) => ({
+      machine:
+        s.machine.phase === 'counting_triggers'
+          ? { ...s.machine, phase: 'idle', triggerCount: 0, firstTriggerAt: null }
+          : s.machine,
+    })),
   setSending: (isSending): void => set({ isSending }),
   setLastOutcome: (lastOutcome): void => set({ lastOutcome }),
   setSirenActive: (isSirenActive): void => set({ isSirenActive }),

@@ -21,8 +21,8 @@ export function classifyMotionSample(input: {
   const now = input.nowMs ?? Date.now();
   const { rmsAccel, cadenceHz, gpsSpeedMps } = input;
 
-  // Vehicle filter: high GPS speed (> 6 m/s ~ 21.6 km/h) without running cadence
-  if (gpsSpeedMps !== undefined && gpsSpeedMps !== null && gpsSpeedMps > 6.0 && cadenceHz < 2.4) {
+  // Vehicle filter: moving faster than typical walking/jogging (> 4.5 m/s ~ 16.2 km/h) without running cadence
+  if (gpsSpeedMps !== undefined && gpsSpeedMps !== null && gpsSpeedMps > 4.5 && cadenceHz < 2.0) {
     return {
       state: 'unknown',
       confidence: 0.75,

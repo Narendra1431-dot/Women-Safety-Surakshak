@@ -67,6 +67,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeechText: String? = null
+    private var pendingSpeechLang: String = "en"
     private var speechRecognizer: SpeechRecognizer? = null
 
     override fun load() {
@@ -554,6 +556,14 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                     notifyListeners("onTtsState", JSObject().put("state", "error"))
                 }
             })
+            val pendingText = pendingSpeechText
+            if (!pendingText.isNullOrBlank()) {
+                val lang = pendingSpeechLang
+                pendingSpeechText = null
+                val locale = if (lang.startsWith("te")) Locale("te", "IN") else Locale("en", "IN")
+                tts?.language = locale
+                tts?.speak(pendingText, TextToSpeech.QUEUE_FLUSH, null, "surakshak_utt_${System.currentTimeMillis()}")
+            }
         }
     }
 
@@ -567,7 +577,17 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         }
         mainHandler.post {
             if (tts == null) {
+                pendingSpeechText = text
+                pendingSpeechLang = lang
                 tts = TextToSpeech(context, this)
+                call.resolve(JSObject().put("queued", true))
+                return@post
+            }
+            if (!ttsReady) {
+                pendingSpeechText = text
+                pendingSpeechLang = lang
+                call.resolve(JSObject().put("queued", true))
+                return@post
             }
             val locale = if (lang.startsWith("te")) Locale("te", "IN") else Locale("en", "IN")
             tts?.language = locale

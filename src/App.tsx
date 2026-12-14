@@ -64,6 +64,7 @@ export default function App(): React.JSX.Element {
   const isSirenActive = useSOSStore((s) => s.isSirenActive);
   const setSosActive = useSOSStore((s) => s.setActive);
   const registerTriggerTap = useSOSStore((s) => s.registerTriggerTap);
+  const resetTriggerCount = useSOSStore((s) => s.resetTriggerCount);
   const executeDialerHandoffOnce = useSOSStore((s) => s.executeDialerHandoffOnce);
   const setSosCountdown = useSOSStore((s) => s.setCountdown);
   const setSosSending = useSOSStore((s) => s.setSending);
@@ -346,6 +347,10 @@ export default function App(): React.JSX.Element {
         setFakeCallActive(false);
         return;
       }
+      if (isSosActive) {
+        resetSos();
+        return;
+      }
       if (isDisguiseEnabled && !isDisguiseUnlocked) {
         if (isAndroidNativeApp()) {
           void SurakshakNative.moveTaskToBack();
@@ -374,7 +379,9 @@ export default function App(): React.JSX.Element {
     goBack,
     isDisguiseEnabled,
     isDisguiseUnlocked,
+    isSosActive,
     navigateTo,
+    resetSos,
     route,
     routeStack.length,
   ]);
@@ -599,6 +606,7 @@ export default function App(): React.JSX.Element {
     setTapCount(res.count);
     tapResetTimerRef.current = window.setTimeout(() => {
       setTapCount(0);
+      resetTriggerCount();
     }, APP_CONFIG.SOS_TAP_WINDOW_MS);
   };
 

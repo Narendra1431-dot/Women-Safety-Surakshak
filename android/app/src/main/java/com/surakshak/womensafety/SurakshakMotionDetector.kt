@@ -148,8 +148,8 @@ class SurakshakMotionDetector(
         val cadenceHz = stepTimestamps.size / 2.5
         val gpsSpeed = latestGpsSpeedMps
 
-        // Vehicle filter: high GPS speed (> 6 m/s ~ 21.6 km/h) with low step cadence
-        val isVehicleLikely = gpsSpeed != null && gpsSpeed > 6.0 && cadenceHz < 2.4
+        // Vehicle filter: moving faster than typical walking/jogging (> 4.5 m/s ~ 16.2 km/h) without running cadence
+        val isVehicleLikely = gpsSpeed != null && gpsSpeed > 4.5 && cadenceHz < 2.0
         if (isVehicleLikely) {
             return MotionSnapshot("unknown", 0.75, cadenceHz, rms, true, true, now)
         }

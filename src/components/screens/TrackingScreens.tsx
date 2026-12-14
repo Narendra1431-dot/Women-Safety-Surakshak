@@ -16,7 +16,7 @@ import {
   LIVE_LOCATION_DURATION_OPTIONS_HOURS,
   SAFE_JOURNEY_ETA_PRESETS_MINUTES,
 } from '@/constants/config';
-import { requestFreshLocation, shareLocationText } from '@/services/location.service';
+import { requestFreshLocation, shareLocationText, watchLiveLocation } from '@/services/location.service';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -68,6 +68,20 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Ensure continuous GPS watch runs while live sharing is active
+  useEffect(() => {
+    if (!isLive) return;
+    const stopWatch = watchLiveLocation(
+      (loc, source) => {
+        setCurrentLocation(loc, source);
+      },
+      (status, error) => {
+        setGpsStatus(status, error);
+      },
+    );
+    return () => stopWatch();
+  }, [isLive, setCurrentLocation, setGpsStatus]);
 
   const remainingSeconds = expiresAt ? Math.max(0, Math.floor((expiresAt - now) / 1000)) : 0;
   const isStale = currentLocation ? now - currentLocation.timestamp > 120_000 : false;
