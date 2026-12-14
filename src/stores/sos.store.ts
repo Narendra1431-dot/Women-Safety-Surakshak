@@ -27,6 +27,7 @@ export type SmsWorkflowState =
   | 'DELIVERY_CONFIRMED'
   | 'FAILED'
   | 'PERMISSION_REQUIRED'
+  | 'DEVICE_UNSUPPORTED'
   | 'USER_ACTION_REQUIRED';
 
 export type CallWorkflowState =
@@ -41,6 +42,7 @@ export type CallWorkflowState =
   | 'BUSY'
   | 'FAILED'
   | 'PERMISSION_REQUIRED'
+  | 'DEVICE_UNSUPPORTED'
   | 'USER_ACTION_REQUIRED';
 
 export interface SmsRecipientResult {
@@ -262,12 +264,14 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
 
     if (allowDirectCall && isAndroidNativeApp()) {
       try {
-        const res = await SurakshakNative.placeDirectCall({ phone, incidentId });
+        const res = await SurakshakNative.placeDirectCall({
+          phone,
+          incidentId,
+          allowDialerFallback: false,
+        });
         const mappedStatus: DialerHandoffResult['status'] = res.opened
           ? 'dialer_opened'
-          : res.status === 'FAILED'
-            ? 'dialer_unavailable'
-            : 'dialer_opened';
+          : 'dialer_unavailable';
         const dialerResult: DialerHandoffResult = {
           opened: res.opened,
           status: mappedStatus,
@@ -284,9 +288,11 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
               ? 'DIALER_OPENED'
               : res.status === 'PERMISSION_REQUIRED'
                 ? 'PERMISSION_REQUIRED'
-                : res.status === 'DEDUPLICATED'
-                  ? 'DIALER_OPENED'
-                  : 'FAILED';
+                : res.status === 'DEVICE_UNSUPPORTED'
+                  ? 'DEVICE_UNSUPPORTED'
+                  : res.status === 'DEDUPLICATED'
+                    ? 'DIALER_OPENED'
+                    : 'FAILED';
         return { callState, dialerResult };
       } catch {
         // fall through to standard dialer handoff

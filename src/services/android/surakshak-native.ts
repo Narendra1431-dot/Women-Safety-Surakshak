@@ -40,9 +40,9 @@ export interface SurakshakNativePluginInterface {
     failedRecipients?: string[];
     error?: string;
   }>;
-  placeDirectCall(options: { phone: string; incidentId: string }): Promise<{
+  placeDirectCall(options: { phone: string; incidentId: string; allowDialerFallback?: boolean }): Promise<{
     opened: boolean;
-    status: 'CALL_INITIATED' | 'DIALER_OPENED' | 'DEDUPLICATED' | 'FAILED' | 'PERMISSION_REQUIRED';
+    status: 'CALL_INITIATED' | 'DIALER_OPENED' | 'DEDUPLICATED' | 'FAILED' | 'PERMISSION_REQUIRED' | 'DEVICE_UNSUPPORTED';
     target?: string;
     error?: string;
   }>;
@@ -149,19 +149,35 @@ export interface SurakshakNativePluginInterface {
   }>;
   startSpeechRecognition(options: { lang: string }): Promise<{ started: boolean; error?: string }>;
   stopSpeechRecognition(): Promise<{ stopped: boolean }>;
+  startFakeCallRingtone(options?: { volume?: number }): Promise<{
+    started: boolean;
+    ringerMode?: 'normal' | 'vibrate' | 'silent';
+    dndActive?: boolean;
+    reason?: string;
+  }>;
+  stopFakeCallRingtone(): Promise<{ stopped: boolean }>;
   setSpeakerphoneOn(options: { enabled: boolean }): Promise<{ speaker: boolean }>;
   releaseAudioResources(): Promise<{ released: boolean }>;
   getBluetoothStatus(): Promise<{
     supported: boolean;
     enabled: boolean;
     permissionGranted: boolean;
+    advertisePermissionGranted?: boolean;
+    blePeripheralSupported?: boolean;
   }>;
   requestBluetoothPermission(): Promise<{ granted: boolean }>;
   startBleRadarScan(): Promise<{ started: boolean; status: string; error?: string }>;
   stopBleRadarScan(): Promise<{ stopped: boolean }>;
+  startBleAdvertising(options?: { participantId?: string }): Promise<{
+    advertising: boolean;
+    status: string;
+    error?: string;
+  }>;
+  stopBleAdvertising(): Promise<{ stopped: boolean }>;
   sendBleRadarPacket(options: { address: string; payload: string }): Promise<{
     sent: boolean;
     status: string;
+    ack?: boolean;
     error?: string;
   }>;
   saveSecureItem(options: { key: string; value: string }): Promise<{ saved: boolean }>;
@@ -209,6 +225,14 @@ export interface SurakshakNativePluginInterface {
   addListener(
     eventName: 'onBleScanError',
     listenerFunc: (data: { code: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBleAlertReceived',
+    listenerFunc: (data: {
+      fromAddress: string;
+      payload: string;
+      receivedAt: number;
+    }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onSmsDeliveryStatus',

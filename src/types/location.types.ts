@@ -80,6 +80,7 @@ export interface SafeJourneySession {
 export type HelpCategory =
   | 'police'
   | 'hospital'
+  | 'clinic'
   | 'government_hospital'
   | 'private_hospital'
   | 'fire_station'
@@ -87,7 +88,13 @@ export type HelpCategory =
   | 'medical_shop'
   | 'ambulance'
   | 'women_help_centre'
-  | 'emergency_support';
+  | 'emergency_support'
+  | 'grocery'
+  | 'shop'
+  | 'bakery'
+  | 'restaurant'
+  | 'petrol_station'
+  | 'public_transport';
 
 export interface NearbyPlace {
   id: string;
@@ -149,6 +156,8 @@ export interface IncidentReport {
   accuracy?: number | null;
   locationLabel: string;
   isAnonymous: boolean;
+  shareWithCommunity?: boolean;
+  communityPostId?: string | null;
   status?: IncidentStatus;
   incidentAt?: number;
   createdAt: number;

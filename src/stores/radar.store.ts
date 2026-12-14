@@ -21,6 +21,8 @@ import type { EmergencyContact, Language } from '@/types/user.types';
 
 const RADAR_HISTORY_STORAGE_KEY = 'ws_radar_alert_history';
 const MAX_ALERT_HISTORY = 20;
+const blePeerAddresses = new Map<string, string>();
+let bleListenerAttached = false;
 
 function loadStoredAlertHistory(): MeshEmergencyRecord[] {
   try {
@@ -54,6 +56,7 @@ interface RadarState {
   alertHistory: MeshEmergencyRecord[];
   customMessage: string;
   lastError: string | null;
+  lastAlertTapAt: number;
 
   initializeRadar: () => Promise<void>;
   startRadar: () => Promise<void>;
@@ -90,6 +93,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   alertHistory: loadStoredAlertHistory(),
   customMessage: DEFAULT_MESH_ALERT_MESSAGE,
   lastError: null,
+  lastAlertTapAt: 0,
 
   initializeRadar: async (): Promise<void> => {
     const caps = await loadWebRadarCapabilities();
@@ -107,12 +111,31 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       if (!bt.permissionGranted) {
         await SurakshakNative.requestBluetoothPermission();
       }
-      const scanRes = await SurakshakNative.startBleRadarScan();
-      if (scanRes.started) {
+      if (!bleListenerAttached) {
+        bleListenerAttached = true;
         void SurakshakNative.addListener('onBlePeerDiscovered', (peer) => {
+          blePeerAddresses.set(peer.participantId, peer.address);
           set((state) => {
-            if (state.participants.some((p) => p.participantId === peer.participantId)) {
-              return state;
+            const existing = state.participants.find((p) => p.participantId === peer.participantId);
+            const strength = peer.rssi >= -62 ? 'strong' : peer.rssi >= -78 ? 'medium' : 'weak';
+            const approxMeters = Math.max(
+              1,
+              Math.min(250, Math.round(Math.pow(10, (-59 - peer.rssi) / 24))),
+            );
+            if (existing) {
+              return {
+                participants: state.participants.map((p) =>
+                  p.participantId === peer.participantId
+                    ? {
+                        ...p,
+                        signalRssi: peer.rssi,
+                        signalStrengthLabel: strength,
+                        approxMeters,
+                        lastSeenAt: Date.now(),
+                      }
+                    : p,
+                ),
+              };
             }
             return {
               participants: [
@@ -120,8 +143,8 @@ export const useRadarStore = create<RadarState>((set, get) => ({
                 {
                   participantId: peer.participantId,
                   signalRssi: peer.rssi,
-                  signalStrengthLabel: peer.rssi >= -62 ? 'strong' : peer.rssi >= -78 ? 'medium' : 'weak',
-                  approxMeters: Math.max(1, Math.min(250, Math.round(Math.pow(10, (-59 - peer.rssi) / 24)))),
+                  signalStrengthLabel: strength,
+                  approxMeters,
                   transport: 'ble',
                   connectionStatus: 'awaiting_consent',
                   consentApproved: false,
@@ -133,7 +156,23 @@ export const useRadarStore = create<RadarState>((set, get) => ({
             };
           });
         });
+        void SurakshakNative.addListener('onBleAlertReceived', (ev) => {
+          useAlertHistoryStore.getState().logAlert({
+            type: 'radar_emergency',
+            title: 'BLE Emergency Alert Received',
+            description: ev.payload,
+            relatedId: ev.fromAddress,
+            location: null,
+            deliveryStatus: 'confirmed',
+            dedupeKey: `ble_rx_${ev.fromAddress}_${Math.floor(ev.receivedAt / 5000)}`,
+            language: 'en',
+          });
+        });
       }
+      const scanRes = await SurakshakNative.startBleRadarScan();
+      void SurakshakNative.startBleAdvertising({ participantId: get().anonymousId }).catch(
+        () => undefined,
+      );
       set({
         bluetoothStatus: scanRes.started
           ? 'active'
@@ -159,11 +198,13 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   stopRadar: (): void => {
     if (isAndroidNativeApp()) {
       void SurakshakNative.stopBleRadarScan().catch(() => undefined);
+      void SurakshakNative.stopBleAdvertising().catch(() => undefined);
     }
     set((state) => ({
       scanState: 'idle',
       bluetoothStatus: state.bluetoothStatus === 'active' ? 'ready' : state.bluetoothStatus,
       participants: [],
+      lastAlertTapAt: 0,
     }));
   },
 
@@ -253,8 +294,12 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     longitude,
     contacts,
   }): void => {
+    const now = Date.now();
     const state = get();
-    const alertId = `alert_${Date.now()}_${state.anonymousId}`;
+    if (now - state.lastAlertTapAt < 800 && state.activeAlert?.ackStatus === 'pending') {
+      return;
+    }
+    const alertId = `alert_${now}_${state.anonymousId}`;
     const record = dispatchHybridEmergencyAlert({
       alertId,
       anonymousId: state.anonymousId,
@@ -269,7 +314,34 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     });
     const nextHistory = [record, ...state.alertHistory].slice(0, MAX_ALERT_HISTORY);
     saveStoredAlertHistory(nextHistory);
-    set({ activeAlert: record, alertHistory: nextHistory });
+    set({ activeAlert: record, alertHistory: nextHistory, lastAlertTapAt: now });
+
+    if (isAndroidNativeApp()) {
+      const targetPeers = state.participants.filter(
+        (p) => p.consentApproved || p.connectionStatus === 'connected',
+      );
+      const bleTargets = targetPeers.length > 0 ? targetPeers : state.participants;
+      const blePayload = JSON.stringify({
+        type: 'SURAKSHAK_BLE_SOS',
+        alertId,
+        senderId: state.anonymousId,
+        message: 'I am here. I need emergency help. Please contact me and help.',
+        latitude: state.shareLocationEnabled ? latitude : null,
+        longitude: state.shareLocationEnabled ? longitude : null,
+        timestamp: Date.now(),
+      });
+      for (const peer of bleTargets) {
+        const addr = blePeerAddresses.get(peer.participantId);
+        if (!addr) continue;
+        void SurakshakNative.sendBleRadarPacket({ address: addr, payload: blePayload })
+          .then((res) => {
+            if (res.sent && res.ack) {
+              get().receivePeerAck(alertId);
+            }
+          })
+          .catch(() => undefined);
+      }
+    }
 
     // Bug 10: mirror radar emergency into the unified alert history
     useAlertHistoryStore

@@ -1,5 +1,15 @@
 package com.surakshak.womensafety
 
+import android.app.NotificationManager
+import android.media.RingtoneManager
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
 import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
@@ -72,7 +82,11 @@ import java.util.Locale
         ),
         Permission(
             alias = "bluetooth",
-            strings = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT]
+            strings = [
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE
+            ]
         ),
         Permission(
             alias = "microphone",
@@ -108,10 +122,16 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var activeRecordingId: String? = null
     private var activeRecordingStartedAt: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
+    private var ringtonePlayer: MediaPlayer? = null
     private var bleScanner: BluetoothLeScanner? = null
     private var bleScanCallback: ScanCallback? = null
+    private var bleAdvertiser: BluetoothLeAdvertiser? = null
+    private var bleAdvertiseCallback: AdvertiseCallback? = null
+    private var bleGattServer: BluetoothGattServer? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
     private val dispatchedSmsKeys = mutableSetOf<String>()
+    private val retriedSmsKeys = mutableSetOf<String>()
+    private val pendingSmsBodies = mutableMapOf<String, String>()
     private val dispatchedCallIncidents = mutableSetOf<String>()
     private var smsStatusReceiver: BroadcastReceiver? = null
 
@@ -132,6 +152,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
     override fun handleOnDestroy() {
         stopLocationWatchInternal()
+        stopBleScanInternal()
+        stopBleAdvertisingInternal()
         motionDetector?.stop()
         releaseAudioInternal()
         smsStatusReceiver?.let {
@@ -196,15 +218,36 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 val incidentId = intent.getStringExtra("incidentId") ?: ""
                 val phone = intent.getStringExtra("phone") ?: ""
                 if (action == "SURAKSHAK_SMS_SENT") {
-                    val status = if (resultCode == Activity.RESULT_OK) "SENT" else "FAILED"
-                    notifyListeners(
-                        "onSmsDeliveryStatus",
-                        JSObject()
-                            .put("incidentId", incidentId)
-                            .put("phone", phone)
-                            .put("status", status)
-                            .put("resultCode", resultCode)
-                    )
+                    if (resultCode == Activity.RESULT_OK) {
+                        notifyListeners(
+                            "onSmsDeliveryStatus",
+                            JSObject()
+                                .put("incidentId", incidentId)
+                                .put("phone", phone)
+                                .put("status", "SENT")
+                                .put("resultCode", resultCode)
+                        )
+                    } else {
+                        val dedupeKey = "$incidentId::$phone"
+                        val isTransient = resultCode == SmsManager.RESULT_ERROR_GENERIC_FAILURE ||
+                            resultCode == SmsManager.RESULT_ERROR_NO_SERVICE
+                        val body = pendingSmsBodies[dedupeKey]
+                        if (isTransient && body != null && !retriedSmsKeys.contains(dedupeKey)) {
+                            retriedSmsKeys.add(dedupeKey)
+                            mainHandler.postDelayed({
+                                dispatchSingleSmsInternal(incidentId, phone, body, 999)
+                            }, 2000L)
+                        } else {
+                            notifyListeners(
+                                "onSmsDeliveryStatus",
+                                JSObject()
+                                    .put("incidentId", incidentId)
+                                    .put("phone", phone)
+                                    .put("status", "FAILED")
+                                    .put("resultCode", resultCode)
+                            )
+                        }
+                    }
                 } else if (action == "SURAKSHAK_SMS_DELIVERED") {
                     val status = if (resultCode == Activity.RESULT_OK) "DELIVERY_CONFIRMED" else "FAILED"
                     notifyListeners(
@@ -229,6 +272,49 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             context.registerReceiver(receiver, filter)
         }
         smsStatusReceiver = receiver
+    }
+
+    private fun dispatchSingleSmsInternal(incidentId: String, phone: String, message: String, idx: Int): Boolean {
+        return try {
+            val smsManager: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            }
+            val parts = smsManager.divideMessage(message)
+            val reqCodeBase = ((incidentId.hashCode() and 0xFFFF) + idx * 2) and 0x7FFFFFFF
+            val sentIntent = PendingIntent.getBroadcast(
+                context,
+                reqCodeBase,
+                Intent("SURAKSHAK_SMS_SENT").setPackage(context.packageName)
+                    .putExtra("incidentId", incidentId)
+                    .putExtra("phone", phone),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val deliveredIntent = PendingIntent.getBroadcast(
+                context,
+                reqCodeBase + 1,
+                Intent("SURAKSHAK_SMS_DELIVERED").setPackage(context.packageName)
+                    .putExtra("incidentId", incidentId)
+                    .putExtra("phone", phone),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (parts.size > 1) {
+                val sentIntents = ArrayList<PendingIntent>(parts.size).apply {
+                    for (pIdx in parts.indices) add(sentIntent)
+                }
+                val deliveredIntents = ArrayList<PendingIntent>(parts.size).apply {
+                    for (pIdx in parts.indices) add(deliveredIntent)
+                }
+                smsManager.sendMultipartTextMessage(phone, null, parts, sentIntents, deliveredIntents)
+            } else {
+                smsManager.sendTextMessage(phone, null, message, sentIntent, deliveredIntent)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @PluginMethod
@@ -257,12 +343,6 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         }
 
         ensureSmsReceiverRegistered()
-        val smsManager: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(SmsManager::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
-        }
 
         val sentList = JSArray()
         val skippedList = JSArray()
@@ -274,39 +354,11 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 skippedList.put(phone)
                 continue
             }
-            try {
-                val parts = smsManager.divideMessage(message)
-                val reqCodeBase = (incidentId.hashCode() and 0xFFFF) + idx * 2
-                val sentIntent = PendingIntent.getBroadcast(
-                    context,
-                    reqCodeBase,
-                    Intent("SURAKSHAK_SMS_SENT").setPackage(context.packageName)
-                        .putExtra("incidentId", incidentId)
-                        .putExtra("phone", phone),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                val deliveredIntent = PendingIntent.getBroadcast(
-                    context,
-                    reqCodeBase + 1,
-                    Intent("SURAKSHAK_SMS_DELIVERED").setPackage(context.packageName)
-                        .putExtra("incidentId", incidentId)
-                        .putExtra("phone", phone),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                if (parts.size > 1) {
-                    val sentIntents = ArrayList<PendingIntent>(parts.size).apply {
-                        for (pIdx in parts.indices) add(sentIntent)
-                    }
-                    val deliveredIntents = ArrayList<PendingIntent>(parts.size).apply {
-                        for (pIdx in parts.indices) add(deliveredIntent)
-                    }
-                    smsManager.sendMultipartTextMessage(phone, null, parts, sentIntents, deliveredIntents)
-                } else {
-                    smsManager.sendTextMessage(phone, null, message, sentIntent, deliveredIntent)
-                }
+            pendingSmsBodies[dedupeKey] = message
+            if (dispatchSingleSmsInternal(incidentId, phone, message, idx)) {
                 dispatchedSmsKeys.add(dedupeKey)
                 sentList.put(phone)
-            } catch (_: Exception) {
+            } else {
                 failedList.put(phone)
             }
         }
@@ -329,6 +381,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     fun placeDirectCall(call: PluginCall) {
         val phone = call.getString("phone")?.trim() ?: ""
         val incidentId = call.getString("incidentId") ?: ""
+        val allowDialerFallback = call.getBoolean("allowDialerFallback", true) ?: true
         if (phone.isEmpty()) {
             call.resolve(JSObject().put("opened", false).put("status", "FAILED").put("error", "Phone number is empty."))
             return
@@ -337,8 +390,17 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             call.resolve(JSObject().put("opened", false).put("status", "DEDUPLICATED").put("target", phone))
             return
         }
+        val hasTelephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        if (!hasTelephony) {
+            call.resolve(JSObject().put("opened", false).put("status", "DEVICE_UNSUPPORTED").put("target", phone).put("error", "Device does not support cellular calling."))
+            return
+        }
 
         val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        if (!hasCallPerm && !allowDialerFallback) {
+            call.resolve(JSObject().put("opened", false).put("status", "PERMISSION_REQUIRED").put("target", phone).put("error", "CALL_PHONE permission denied."))
+            return
+        }
         val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val intent = Intent(action, Uri.parse("tel:$phone")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1293,8 +1355,101 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         )
     }
 
+    @PluginMethod
+    fun startFakeCallRingtone(call: PluginCall) {
+        val requestedVol = (call.getDouble("volume") ?: 0.95).toFloat().coerceIn(0.0f, 1.0f)
+        mainHandler.post {
+            stopFakeCallRingtoneInternal()
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val ringerMode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+            val ringerLabel = when (ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "silent"
+                AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+                else -> "normal"
+            }
+            if (ringerMode == AudioManager.RINGER_MODE_SILENT || ringerMode == AudioManager.RINGER_MODE_VIBRATE) {
+                call.resolve(
+                    JSObject()
+                        .put("started", false)
+                        .put("ringerMode", ringerLabel)
+                        .put("dndActive", false)
+                        .put("reason", "device_$ringerLabel")
+                )
+                return@post
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val filter = nm.currentInterruptionFilter
+                if (filter == NotificationManager.INTERRUPTION_FILTER_NONE ||
+                    filter == NotificationManager.INTERRUPTION_FILTER_ALARMS
+                ) {
+                    call.resolve(
+                        JSObject()
+                            .put("started", false)
+                            .put("ringerMode", ringerLabel)
+                            .put("dndActive", true)
+                            .put("reason", "dnd_active")
+                    )
+                    return@post
+                }
+            }
+
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                if (uri == null) {
+                    call.resolve(JSObject().put("started", false).put("reason", "no_ringtone_uri"))
+                    return@post
+                }
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    setDataSource(context, uri)
+                    isLooping = true
+                    setVolume(requestedVol, requestedVol)
+                    prepare()
+                    start()
+                }
+                ringtonePlayer = player
+                call.resolve(
+                    JSObject()
+                        .put("started", true)
+                        .put("ringerMode", ringerLabel)
+                        .put("dndActive", false)
+                )
+            } catch (e: Exception) {
+                stopFakeCallRingtoneInternal()
+                call.resolve(
+                    JSObject()
+                        .put("started", false)
+                        .put("ringerMode", ringerLabel)
+                        .put("reason", e.message ?: "ringtone_error")
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun stopFakeCallRingtone(call: PluginCall) {
+        mainHandler.post {
+            stopFakeCallRingtoneInternal()
+            call.resolve(JSObject().put("stopped", true))
+        }
+    }
+
+    private fun stopFakeCallRingtoneInternal() {
+        try { ringtonePlayer?.stop() } catch (_: Exception) {}
+        try { ringtonePlayer?.release() } catch (_: Exception) {}
+        ringtonePlayer = null
+    }
+
     private fun releaseAudioInternal() {
         mainHandler.post {
+            stopFakeCallRingtoneInternal()
             tts?.stop()
             tts?.shutdown()
             tts = null
@@ -1333,11 +1488,16 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         } else {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
+        val advertiseGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+        } else scanGranted
         call.resolve(
             JSObject()
                 .put("supported", supported)
                 .put("enabled", enabled)
                 .put("permissionGranted", scanGranted)
+                .put("advertisePermissionGranted", advertiseGranted)
+                .put("blePeripheralSupported", adapter?.bluetoothLeAdvertiser != null)
         )
     }
 
@@ -1421,6 +1581,13 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         bleScanCallback = cb
         try {
             scanner.startScan(listOf(filter), settings, cb)
+            // Respect Android background scanning limits with a 25s scan window
+            mainHandler.postDelayed({
+                if (bleScanCallback === cb) {
+                    stopBleScanInternal()
+                    notifyListeners("onBleScanTimeout", JSObject().put("timedOut", true))
+                }
+            }, 25_000L)
             call.resolve(JSObject().put("started", true).put("status", "active"))
         } catch (e: SecurityException) {
             call.resolve(JSObject().put("started", false).put("status", "permission_denied").put("error", e.message))
@@ -1449,6 +1616,122 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     }
 
     @PluginMethod
+    fun startBleAdvertising(call: PluginCall) {
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter
+        if (adapter == null) {
+            call.resolve(JSObject().put("advertising", false).put("status", "unsupported"))
+            return
+        }
+        if (!adapter.isEnabled) {
+            call.resolve(JSObject().put("advertising", false).put("status", "disabled"))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val hasAdv = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+            val hasConn = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            if (!hasAdv || !hasConn) {
+                call.resolve(JSObject().put("advertising", false).put("status", "permission_denied"))
+                return
+            }
+        }
+        val advertiser = adapter.bluetoothLeAdvertiser
+        if (advertiser == null) {
+            call.resolve(JSObject().put("advertising", false).put("status", "unsupported").put("error", "ble_peripheral_unsupported"))
+            return
+        }
+
+        stopBleAdvertisingInternal()
+        val serviceUuid = UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53")
+        val charUuid = UUID.fromString("6b8e5f11-4d3a-4e12-9f50-574f4d454e53")
+
+        try {
+            val gattServer = bm.openGattServer(context, object : BluetoothGattServerCallback() {
+                override fun onCharacteristicWriteRequest(
+                    device: BluetoothDevice,
+                    requestId: Int,
+                    characteristic: BluetoothGattCharacteristic,
+                    preparedWrite: Boolean,
+                    responseNeeded: Boolean,
+                    offset: Int,
+                    value: ByteArray?
+                ) {
+                    if (characteristic.uuid == charUuid && value != null) {
+                        val payloadStr = String(value, Charsets.UTF_8)
+                        notifyListeners(
+                            "onBleAlertReceived",
+                            JSObject()
+                                .put("fromAddress", device.address ?: "unknown")
+                                .put("payload", payloadStr)
+                                .put("receivedAt", System.currentTimeMillis())
+                        )
+                        if (responseNeeded) {
+                            bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                        }
+                    } else if (responseNeeded) {
+                        bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                    }
+                }
+            })
+            if (gattServer != null) {
+                val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+                val charac = BluetoothGattCharacteristic(
+                    charUuid,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE
+                )
+                service.addCharacteristic(charac)
+                gattServer.addService(service)
+                bleGattServer = gattServer
+            }
+
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                .setConnectable(true)
+                .build()
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .addServiceUuid(ParcelUuid(serviceUuid))
+                .build()
+            val advCb = object : AdvertiseCallback() {
+                override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                    call.resolve(JSObject().put("advertising", true).put("status", "active"))
+                }
+
+                override fun onStartFailure(errorCode: Int) {
+                    call.resolve(JSObject().put("advertising", false).put("status", "error").put("error", "advertise_error_$errorCode"))
+                }
+            }
+            bleAdvertiser = advertiser
+            bleAdvertiseCallback = advCb
+            advertiser.startAdvertising(settings, data, advCb)
+        } catch (e: SecurityException) {
+            call.resolve(JSObject().put("advertising", false).put("status", "permission_denied").put("error", e.message))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("advertising", false).put("status", "error").put("error", e.message))
+        }
+    }
+
+    @PluginMethod
+    fun stopBleAdvertising(call: PluginCall) {
+        stopBleAdvertisingInternal()
+        call.resolve(JSObject().put("stopped", true))
+    }
+
+    private fun stopBleAdvertisingInternal() {
+        val adv = bleAdvertiser
+        val cb = bleAdvertiseCallback
+        if (adv != null && cb != null) {
+            try { adv.stopAdvertising(cb) } catch (_: Exception) {}
+        }
+        bleAdvertiseCallback = null
+        bleAdvertiser = null
+        try { bleGattServer?.close() } catch (_: Exception) {}
+        bleGattServer = null
+    }
+
+    @PluginMethod
     fun sendBleRadarPacket(call: PluginCall) {
         val address = call.getString("address") ?: ""
         val payload = call.getString("payload") ?: ""
@@ -1471,40 +1754,74 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
         val serviceUuid = UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53")
         val charUuid = UUID.fromString("6b8e5f11-4d3a-4e12-9f50-574f4d454e53")
+        val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finishOnce(obj: JSObject, gatt: BluetoothGatt? = null) {
+            if (resolved.compareAndSet(false, true)) {
+                try { gatt?.disconnect() } catch (_: Exception) {}
+                call.resolve(obj)
+            }
+        }
+
         try {
-            dev.connectGatt(context, false, object : BluetoothGattCallback() {
+            val gattRef = dev.connectGatt(context, false, object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         gatt.discoverServices()
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         gatt.close()
+                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"))
                     }
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                    val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
-                    if (characteristic == null) {
-                        gatt.disconnect()
-                        call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_service_missing"))
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "service_discovery_failed"), gatt)
                         return
                     }
-                    @Suppress("DEPRECATION")
-                    characteristic.value = payload.toByteArray(Charsets.UTF_8)
-                    @Suppress("DEPRECATION")
-                    val ok = gatt.writeCharacteristic(characteristic)
-                    if (!ok) {
-                        gatt.disconnect()
-                        call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"))
+                    val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
+                    if (characteristic == null) {
+                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_service_missing"), gatt)
+                        return
+                    }
+                    val bytes = payload.toByteArray(Charsets.UTF_8)
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == android.bluetooth.BluetoothStatusCodes.SUCCESS
                     } else {
-                        call.resolve(JSObject().put("sent", true).put("status", "sent"))
-                        gatt.disconnect()
+                        @Suppress("DEPRECATION")
+                        characteristic.value = bytes
+                        @Suppress("DEPRECATION")
+                        gatt.writeCharacteristic(characteristic)
+                    }
+                    if (!ok) {
+                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"), gatt)
+                    }
+                }
+
+                override fun onCharacteristicWrite(
+                    gatt: BluetoothGatt,
+                    characteristic: BluetoothGattCharacteristic,
+                    status: Int
+                ) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        finishOnce(
+                            JSObject().put("sent", true).put("status", "delivered_to_device").put("ack", true),
+                            gatt
+                        )
+                    } else {
+                        finishOnce(
+                            JSObject().put("sent", false).put("status", "failed").put("ack", false).put("error", "gatt_write_status_$status"),
+                            gatt
+                        )
                     }
                 }
             })
+            mainHandler.postDelayed({
+                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_timeout"), gattRef)
+            }, 10_000L)
         } catch (e: SecurityException) {
-            call.resolve(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
+            finishOnce(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
         } catch (e: Exception) {
-            call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", e.message))
+            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", e.message))
         }
     }
 

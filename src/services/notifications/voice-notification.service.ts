@@ -1,5 +1,6 @@
 import i18n from '@/i18n';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import {
   useVoiceNotificationStore,
   type VoiceCategory,
@@ -145,6 +146,14 @@ class VoiceNotificationService {
   private nativeRemoveListener: (() => Promise<void>) | null = null;
   private lifecycleAttached = false;
 
+  constructor() {
+    sosAudioSuppressor.registerStopHandler(() => {
+      this.queue = [];
+      this.isProcessing = false;
+      void this.stopAll();
+    });
+  }
+
   resolveLanguage(explicit?: Language): Language {
     if (explicit) return explicit;
     const pref = useVoiceNotificationStore.getState().language;
@@ -257,6 +266,9 @@ class VoiceNotificationService {
   }
 
   announce(req: VoiceAnnouncementRequest, nowMs = Date.now()): { queued: boolean; reason?: string } {
+    if (sosAudioSuppressor.isSuppressed()) {
+      return { queued: false, reason: 'sos_audio_suppressed' };
+    }
     const store = useVoiceNotificationStore.getState();
     const lang = this.resolveLanguage(req.language);
 

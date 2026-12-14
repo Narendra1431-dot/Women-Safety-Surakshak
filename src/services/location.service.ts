@@ -7,7 +7,7 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter',
 ] as const;
 const NEARBY_CLIENT_CACHE = new Map<string, { expiresAt: number; places: NearbyPlace[] }>();
-const NEARBY_SEARCH_RADIUS_METERS = 5000;
+const NEARBY_SEARCH_RADIUS_METERS = 10000;
 const NEARBY_TIMEOUT_MS = 12_000;
 
 interface OverpassElement {
@@ -259,7 +259,6 @@ function inferCategory(
     case 'police':
       return 'police';
     case 'hospital':
-    case 'clinic':
       if (
         operatorType === 'government' ||
         operatorType === 'public' ||
@@ -274,6 +273,8 @@ function inferCategory(
         return 'private_hospital';
       }
       return 'hospital';
+    case 'clinic':
+      return 'clinic';
     case 'fire_station':
       return 'fire_station';
     case 'pharmacy':
@@ -282,6 +283,29 @@ function inferCategory(
       return 'ambulance';
     case 'social_facility':
       return /women|sakhi|mahila/i.test(nameLower) ? 'women_help_centre' : 'emergency_support';
+    case 'supermarket':
+    case 'convenience':
+    case 'grocery':
+      return 'grocery';
+    case 'bakery':
+      return 'bakery';
+    case 'general':
+    case 'department_store':
+    case 'mall':
+      return 'shop';
+    case 'restaurant':
+    case 'cafe':
+    case 'fast_food':
+      return 'restaurant';
+    case 'fuel':
+    case 'gas_station':
+      return 'petrol_station';
+    case 'bus_station':
+    case 'taxi':
+    case 'station':
+    case 'subway_entrance':
+    case 'transit_station':
+      return 'public_transport';
     default:
       return null;
   }
@@ -310,7 +334,7 @@ export async function fetchRealNearbyHelpPlaces(
     return cached.places;
   }
 
-  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 50;`;
+  const query = `[out:json][timeout:12];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station)$"](around:${radiusMeters},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|bakery|general|mall)$"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 80;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
@@ -326,6 +350,8 @@ export async function fetchRealNearbyHelpPlaces(
       const lon = el.lon ?? el.center?.lon;
       const rawType =
         el.tags?.amenity ??
+        el.tags?.shop ??
+        el.tags?.railway ??
         (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
       const category = inferCategory(rawType, el.tags);
       if (lat === undefined || lon === undefined || category === null) continue;
@@ -356,8 +382,12 @@ export async function fetchRealNearbyHelpPlaces(
 
   try {
     try {
+      const apiBase =
+        (typeof import.meta !== 'undefined' &&
+          (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL?.replace(/\/$/, '')) ||
+        '';
       const apiResponse = await fetch(
-        `/api/nearby-help?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}`,
+        `${apiBase}/api/nearby-help?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}&radius=${encodeURIComponent(radiusMeters)}`,
         { signal: controller.signal },
       );
       const contentType = apiResponse.headers?.get('content-type') ?? '';
@@ -382,12 +412,14 @@ export async function fetchRealNearbyHelpPlaces(
         }
       } else if (
         apiResponse.status !== 404 &&
+        apiResponse.status !== 429 &&
         apiResponse.status !== 502 &&
+        apiResponse.status !== 503 &&
         isJsonResponse
       ) {
         throw new Error(`Nearby help request failed with HTTP ${apiResponse.status}`);
       }
-      // On 404, HTML-200, or 502 from backend proxy, fall through to direct Overpass mirrors
+      // On 404, 429, 502, 503, or HTML-200 from backend proxy, fall through to direct Overpass mirrors
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Nearby help request failed')) {
         throw err;

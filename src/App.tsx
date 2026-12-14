@@ -45,6 +45,7 @@ import { cloudSyncService } from '@/services/cloud/cloud-sync.service';
 import { startWalkingMonitor } from '@/services/motion/walking.detector';
 import { voiceNotificationService } from '@/services/notifications/voice-notification.service';
 import { sirenService } from '@/services/siren.service';
+import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAutomationStore } from '@/stores/automation.store';
@@ -190,6 +191,12 @@ export default function App(): React.JSX.Element {
         setGpsStatus(result.status, result.error);
       }
     });
+
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
+        useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
+      });
+    }
 
     return () => {
       active = false;
@@ -525,6 +532,12 @@ export default function App(): React.JSX.Element {
         }
       },
     );
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
+        useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
+      });
+    }
+
     return () => {
       active = false;
       stopWatch();
@@ -602,6 +615,12 @@ export default function App(): React.JSX.Element {
         cleanup = stopFn;
       }
     });
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
+        useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
+      });
+    }
+
     return () => {
       cancelled = true;
       cleanup?.();
@@ -626,6 +645,12 @@ export default function App(): React.JSX.Element {
     }).then((h) => {
       removeFn = () => h.remove();
     });
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
+        useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
+      });
+    }
+
     return () => {
       if (removeFn) void removeFn();
     };
@@ -640,14 +665,35 @@ export default function App(): React.JSX.Element {
     }
     setSosSending(true);
 
-    voiceNotificationService.announceEvent('sos_activated', {
-      dedupeKey: `sos_activated_${incidentId}`,
-      category: 'emergency',
-      priority: 'critical',
-    });
+    // Bug 03: Suppress all unwanted voice/tone/Fake Call audio immediately on SOS
+    sosAudioSuppressor.activate(incidentId);
+    sirenService.stopRingtone();
+    if (fakeCallTimeoutRef.current !== null) {
+      window.clearTimeout(fakeCallTimeoutRef.current);
+      fakeCallTimeoutRef.current = null;
+    }
+    setFakeCallModalOpen(false);
+    setFakeCallActive(false);
 
-    const locUrl = currentLocation
-      ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
+    // Bug 02: Obtain fresh GPS coordinates if missing or stale (>30s)
+    let resolvedLoc = currentLocation;
+    if (!resolvedLoc || Date.now() - resolvedLoc.timestamp > 30_000) {
+      try {
+        const freshFix = await Promise.race([
+          requestFreshLocation(),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2500)),
+        ]);
+        if (freshFix?.location) {
+          resolvedLoc = freshFix.location;
+          setCurrentLocation(freshFix.location, freshFix.source);
+        }
+      } catch {
+        // Fallback to existing location or explicit unavailable text
+      }
+    }
+
+    const locUrl = resolvedLoc
+      ? getLocationUrl(resolvedLoc.latitude, resolvedLoc.longitude)
       : 'GPS location unavailable (enable Location permission)';
     const personal = contacts.filter((c) => !c.isPredefined);
     const primaryContact =
@@ -671,7 +717,11 @@ export default function App(): React.JSX.Element {
       customSosTemplate || null,
       null,
     );
-    const msg = `${baseMsg}\nIncident ID: ${incidentId}`;
+    const coordLine = resolvedLoc
+      ? `Latitude: ${resolvedLoc.latitude.toFixed(6)}, Longitude: ${resolvedLoc.longitude.toFixed(6)}` +
+        (resolvedLoc.accuracy !== undefined ? `, Accuracy: ±${Math.round(resolvedLoc.accuracy)}m` : '')
+      : 'Coordinates: GPS unavailable';
+    const msg = `${baseMsg}\n${coordLine}\nIncident ID: ${incidentId}`;
 
     const triggerMethod = sosState.triggerMethod ?? 'button';
     let smsRecordId: string | undefined;
@@ -774,19 +824,7 @@ export default function App(): React.JSX.Element {
       dialerStatus = dialerResult?.status;
     }
 
-    if (dialerResult?.opened) {
-      voiceNotificationService.announceEvent('sos_dialer_handoff', {
-        dedupeKey: `sos_dialer_${incidentId}`,
-        category: 'emergency',
-        priority: 'high',
-      });
-    } else if (smsTargets.length === 0 && !requiresExplicitConfirm) {
-      voiceNotificationService.announceEvent('sos_failed', {
-        dedupeKey: `sos_failed_${incidentId}`,
-        category: 'emergency',
-        priority: 'critical',
-      });
-    }
+    // Bug 03: Keep SOS silent — no unwanted TTS voice notifications after SOS dispatch.
 
     setLastOutcome({
       sent: smsTargets.length,
@@ -919,6 +957,7 @@ export default function App(): React.JSX.Element {
       dedupeKey: null,
       language: 'en',
     });
+    sosAudioSuppressor.deactivate();
     resetSos();
   }, [addSosEvent, currentLocation, gpsStatus, resetSos]);
 
@@ -939,6 +978,12 @@ export default function App(): React.JSX.Element {
     (method: 'button' | 'long_press') => {
       setTapCount(0);
       const started = setSosActive(true, method);
+      if (started) {
+        sosAudioSuppressor.activate(useSOSStore.getState().machine.incidentId ?? null);
+        sirenService.stopRingtone();
+        setFakeCallModalOpen(false);
+        setFakeCallActive(false);
+      }
       if (!started) {
         setLastOutcome({
           sent: 0,
@@ -993,13 +1038,15 @@ export default function App(): React.JSX.Element {
       window.clearTimeout(fakeCallTimeoutRef.current);
     }
     if (delaySeconds <= 0) {
+      if (sosAudioSuppressor.isSuppressed()) return;
       setFakeCallActive(true);
-      sirenService.startRingtone();
+      sirenService.startRingtone(useSafetySettingsStore.getState().fakeCallRingtoneVolume);
       return;
     }
     fakeCallTimeoutRef.current = window.setTimeout(() => {
+      if (sosAudioSuppressor.isSuppressed()) return;
       setFakeCallActive(true);
-      sirenService.startRingtone();
+      sirenService.startRingtone(useSafetySettingsStore.getState().fakeCallRingtoneVolume);
     }, delaySeconds * 1000);
   };
 

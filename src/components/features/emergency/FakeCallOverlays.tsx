@@ -27,6 +27,7 @@ import {
   stopFakeCallAudio,
 } from '@/services/emergency/fakecall.conversation';
 import { formatSecondsAsClock } from '@/utils/date.utils';
+import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 
 interface FakeCallSchedulerProps {
   visible: boolean;
@@ -43,6 +44,8 @@ export function FakeCallScheduler({
   const [callerName, setCallerName] = useState('Maa');
   const [callerNumber, setCallerNumber] = useState('Simulated (+91 90000 00000)');
   const [delaySeconds, setDelaySeconds] = useState<number>(0);
+  const ringtoneVolume = useSafetySettingsStore((s) => s.fakeCallRingtoneVolume);
+  const updateSafetySettings = useSafetySettingsStore((s) => s.updateSettings);
 
   if (!visible) return null;
 
@@ -130,6 +133,29 @@ export function FakeCallScheduler({
             </div>
           </div>
 
+          <div>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
+                {t('emergency.ringtoneVolume', 'Ringtone Volume')}
+              </label>
+              <span className="text-xs font-bold text-[#059669]">
+                {Math.round(ringtoneVolume * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={Math.round(ringtoneVolume * 100)}
+              onChange={(e) =>
+                updateSafetySettings({ fakeCallRingtoneVolume: Number(e.target.value) / 100 })
+              }
+              aria-label={t('emergency.ringtoneVolume', 'Ringtone Volume')}
+              className="mt-1.5 w-full accent-[#059669] cursor-pointer"
+            />
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -159,6 +185,8 @@ function FakeCallFemaleAvatar({
 }): React.JSX.Element {
   const isSpeaking = state === 'SPEAKING';
   const isListening = state === 'LISTENING';
+  const isThinking = state === 'THINKING';
+  const isRinging = state === 'INCOMING';
   const isMuted = state === 'MUTED';
 
   return (
@@ -168,52 +196,77 @@ function FakeCallFemaleAvatar({
       className="relative mx-auto mt-3 flex flex-col items-center"
     >
       <div
-        className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-b from-purple-500/30 to-indigo-900/60 ring-4 transition-all ${
+        className={`relative flex h-28 w-28 items-center justify-center rounded-full bg-gradient-to-b from-purple-500/35 via-indigo-800/50 to-indigo-950/80 ring-4 transition-all duration-300 ${
           isSpeaking
-            ? 'ring-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.45)]'
+            ? 'scale-105 ring-emerald-400 shadow-[0_0_28px_rgba(52,211,153,0.5)]'
             : isListening
-              ? 'ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.4)]'
-              : 'ring-white/20'
+              ? 'ring-sky-400 shadow-[0_0_22px_rgba(56,189,248,0.45)]'
+              : isRinging
+                ? 'ring-emerald-300/80 shadow-[0_0_22px_rgba(16,185,129,0.4)]'
+                : 'ring-white/25'
         }`}
       >
-        {isListening && (
+        {(isListening || isRinging) && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full border-2 border-sky-400 animate-ping opacity-45"
+            className={`pointer-events-none absolute inset-0 rounded-full border-2 animate-ping opacity-40 ${
+              isRinging ? 'border-emerald-400' : 'border-sky-400'
+            }`}
           />
         )}
-        {/* Consistent female portrait SVG with state-driven expression & lip sync */}
-        <svg viewBox="0 0 96 96" className="h-20 w-20" aria-label={callerName}>
-          {/* Hair back */}
+        {/* Offline vector female caller portrait with speech-synced mouth and state expressions */}
+        <svg viewBox="0 0 96 96" className="h-24 w-24 rounded-full" aria-label={callerName}>
+          <defs>
+            <linearGradient id="fcSkin" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#f6cfb2" />
+              <stop offset="100%" stopColor="#e5ae87" />
+            </linearGradient>
+            <linearGradient id="fcHair" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#1e1b4b" />
+              <stop offset="100%" stopColor="#312e81" />
+            </linearGradient>
+          </defs>
+          {/* Hair back & waves */}
           <path
-            d="M22 44 C22 20, 74 20, 74 44 L76 74 C76 78, 66 80, 48 80 C30 80, 20 78, 20 74 Z"
-            fill="#1e1b4b"
+            d="M20 44 C20 18, 76 18, 76 44 L79 76 C79 81, 68 84, 48 84 C28 84, 17 81, 17 76 Z"
+            fill="url(#fcHair)"
           />
-          {/* Shoulders */}
-          <path d="M24 88 C26 70, 70 70, 72 88 Z" fill="#6d28d9" />
+          {/* Neck & shoulders */}
+          <rect x="42" y="63" width="12" height="12" rx="5" fill="#e5ae87" />
+          <path d="M22 92 C24 72, 72 72, 74 92 Z" fill="#6d28d9" />
+          {/* Earrings */}
+          <circle cx="28" cy="52" r="2.1" fill="#fbbf24" />
+          <circle cx="68" cy="52" r="2.1" fill="#fbbf24" />
           {/* Face */}
-          <ellipse cx="48" cy="46" rx="19" ry="22" fill="#f3c6a5" />
+          <ellipse cx="48" cy="46" rx="19" ry="22" fill="url(#fcSkin)" />
+          {/* Subtle blush */}
+          <ellipse cx="36" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
+          <ellipse cx="60" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
           {/* Hair bangs */}
-          <path d="M29 38 C32 22, 64 22, 67 38 C60 30, 36 30, 29 38 Z" fill="#1e1b4b" />
+          <path d="M29 37 C33 21, 63 21, 67 37 C59 29, 37 29, 29 37 Z" fill="url(#fcHair)" />
           {/* Eyes */}
-          <circle cx="41" cy="44" r="2.2" fill="#1f2937" />
-          <circle cx="55" cy="44" r="2.2" fill="#1f2937" />
-          {/* Eyebrows (raised slightly when listening/thinking) */}
+          <ellipse cx="41" cy="44" rx="2.5" ry={isThinking ? 1.5 : 2.5} fill="#1f2937" />
+          <ellipse cx="55" cy="44" rx="2.5" ry={isThinking ? 1.5 : 2.5} fill="#1f2937" />
+          <circle cx="41.8" cy="43.2" r="0.8" fill="#ffffff" />
+          <circle cx="55.8" cy="43.2" r="0.8" fill="#ffffff" />
+          {/* Eyebrows */}
           <path
-            d={isListening ? 'M36 38 Q41 35 45 38' : 'M36 39 Q41 38 45 39'}
+            d={isListening ? 'M35 37 Q41 34 45 37' : 'M35 38.5 Q41 37 45 38.5'}
             stroke="#1e1b4b"
             strokeWidth="1.6"
             fill="none"
             strokeLinecap="round"
           />
           <path
-            d={isListening ? 'M51 38 Q55 35 60 38' : 'M51 39 Q55 38 60 39'}
+            d={isListening ? 'M51 37 Q55 34 61 37' : 'M51 38.5 Q55 37 61 38.5'}
             stroke="#1e1b4b"
             strokeWidth="1.6"
             fill="none"
             strokeLinecap="round"
           />
-          {/* Mouth: animated ellipse ONLY when SPEAKING, soft smile otherwise */}
+          {/* Bindi */}
+          <circle cx="48" cy="36.5" r="1.4" fill="#be123c" />
+          {/* Mouth: animated ellipse ONLY when SPEAKING */}
           {isSpeaking ? (
             <ellipse
               cx="48"
@@ -236,7 +289,7 @@ function FakeCallFemaleAvatar({
       </div>
       <span
         data-testid="fakecall-avatar-label"
-        className="mt-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/80"
+        className="mt-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/85"
       >
         {state === 'SPEAKING'
           ? 'Speaking'
@@ -247,9 +300,9 @@ function FakeCallFemaleAvatar({
               : state === 'MUTED'
                 ? 'Mic Muted'
                 : state === 'INCOMING'
-                  ? 'Incoming'
+                  ? 'Ringing'
                   : state === 'ENDED'
-                    ? 'Ended'
+                    ? 'Call ended'
                     : 'Connected'}
       </span>
     </div>

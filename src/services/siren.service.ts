@@ -1,3 +1,6 @@
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
+
 class SirenAudioController {
   private ctx: AudioContext | null = null;
   private osc: OscillatorNode | null = null;
@@ -54,8 +57,16 @@ class SirenAudioController {
     this.ctx = null;
   }
 
-  startRingtone(): void {
+  startRingtone(volume = 0.95): void {
     this.stopRingtone();
+    if (sosAudioSuppressor.isSuppressed()) return;
+    const clampedVol = Math.max(0.05, Math.min(1.0, volume));
+
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.startFakeCallRingtone({ volume: clampedVol }).catch(() => undefined);
+      return;
+    }
+
     if (typeof window === 'undefined') return;
     const AudioCtx =
       window.AudioContext ||
@@ -63,33 +74,45 @@ class SirenAudioController {
     if (!AudioCtx) return;
 
     const playBurst = (): void => {
+      if (sosAudioSuppressor.isSuppressed()) {
+        this.stopRingtone();
+        return;
+      }
       try {
         const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(440, ctx.currentTime);
-        osc.frequency.setValueAtTime(480, ctx.currentTime + 0.25);
-        gain.gain.setValueAtTime(0.18, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.7);
-        osc.connect(gain);
+        osc1.type = 'sine';
+        osc2.type = 'sine';
+        osc1.frequency.setValueAtTime(440, ctx.currentTime);
+        osc2.frequency.setValueAtTime(480, ctx.currentTime);
+        gain.gain.setValueAtTime(0.55 * clampedVol, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.85);
+        osc1.connect(gain);
+        osc2.connect(gain);
         gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.75);
-        window.setTimeout(() => void ctx.close().catch(() => undefined), 900);
+        osc1.start();
+        osc2.start();
+        osc1.stop(ctx.currentTime + 0.9);
+        osc2.stop(ctx.currentTime + 0.9);
+        window.setTimeout(() => void ctx.close().catch(() => undefined), 1000);
       } catch {
         // ignore audio restriction
       }
     };
 
     playBurst();
-    this.ringTimer = window.setInterval(playBurst, 2200);
+    this.ringTimer = window.setInterval(playBurst, 2000);
   }
 
   stopRingtone(): void {
     if (this.ringTimer !== null) {
       window.clearInterval(this.ringTimer);
       this.ringTimer = null;
+    }
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.stopFakeCallRingtone().catch(() => undefined);
     }
   }
 }

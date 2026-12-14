@@ -20,6 +20,7 @@ interface NearbyPlaceDto {
   category:
     | 'police'
     | 'hospital'
+    | 'clinic'
     | 'government_hospital'
     | 'private_hospital'
     | 'fire_station'
@@ -27,7 +28,13 @@ interface NearbyPlaceDto {
     | 'medical_shop'
     | 'ambulance'
     | 'women_help_centre'
-    | 'emergency_support';
+    | 'emergency_support'
+    | 'grocery'
+    | 'shop'
+    | 'bakery'
+    | 'restaurant'
+    | 'petrol_station'
+    | 'public_transport';
   source: 'google_places' | 'openstreetmap' | 'nominatim';
   googleMapsUri?: string;
 }
@@ -59,7 +66,7 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ] as const;
-const SEARCH_RADIUS_METERS = 5000.0;
+const DEFAULT_SEARCH_RADIUS_METERS = 10000.0;
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
@@ -84,7 +91,6 @@ function mapCategory(
     case 'police':
       return 'police';
     case 'hospital':
-    case 'clinic':
       if (operatorType === 'government' || operatorType === 'public' || /govt|government|district|general hospital/i.test(nameLower)) {
         return 'government_hospital';
       }
@@ -92,6 +98,8 @@ function mapCategory(
         return 'private_hospital';
       }
       return 'hospital';
+    case 'clinic':
+      return 'clinic';
     case 'fire_station':
       return 'fire_station';
     case 'pharmacy':
@@ -100,6 +108,29 @@ function mapCategory(
       return 'ambulance';
     case 'social_facility':
       return /women|sakhi|mahila/i.test(nameLower) ? 'women_help_centre' : 'emergency_support';
+    case 'supermarket':
+    case 'convenience':
+    case 'grocery':
+      return 'grocery';
+    case 'bakery':
+      return 'bakery';
+    case 'general':
+    case 'department_store':
+    case 'mall':
+      return 'shop';
+    case 'restaurant':
+    case 'cafe':
+    case 'fast_food':
+      return 'restaurant';
+    case 'fuel':
+    case 'gas_station':
+      return 'petrol_station';
+    case 'bus_station':
+    case 'taxi':
+    case 'station':
+    case 'subway_entrance':
+    case 'transit_station':
+      return 'public_transport';
     default:
       return null;
   }
@@ -108,6 +139,7 @@ function mapCategory(
 async function fetchFromGooglePlaces(
   lat: number,
   lng: number,
+  radiusMeters: number,
   apiKey: string,
   projectNumber: string | undefined,
 ): Promise<NearbyPlaceDto[] | null> {
@@ -130,13 +162,13 @@ async function fetchFromGooglePlaces(
       method: 'POST',
       headers,
       body: JSON.stringify({
-        includedTypes: ['police', 'hospital', 'fire_station', 'pharmacy'],
+        includedTypes: ['police', 'hospital', 'fire_station', 'pharmacy', 'supermarket', 'bakery', 'restaurant', 'gas_station', 'bus_station'],
         maxResultCount: 20,
         rankPreference: 'DISTANCE',
         locationRestriction: {
           circle: {
             center: { latitude: lat, longitude: lng },
-            radius: SEARCH_RADIUS_METERS,
+            radius: radiusMeters,
           },
         },
       }),
@@ -180,8 +212,12 @@ async function fetchFromGooglePlaces(
   }
 }
 
-async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceDto[]> {
-  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});node["emergency"="ambulance_station"](around:${SEARCH_RADIUS_METERS},${lat},${lng}););out center 50;`;
+async function fetchFromOverpass(
+  lat: number,
+  lng: number,
+  radiusMeters = DEFAULT_SEARCH_RADIUS_METERS,
+): Promise<NearbyPlaceDto[]> {
+  const query = `[out:json][timeout:12];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station)$"](around:${radiusMeters},${lat},${lng});node["shop"~"^(supermarket|convenience|grocery|bakery|general|mall)$"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 80;`;
 
   let lastError: Error | null = null;
   for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -210,7 +246,11 @@ async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceD
       for (const el of payload.elements) {
         const pLat = el.lat ?? el.center?.lat;
         const pLng = el.lon ?? el.center?.lon;
-        const rawType = el.tags?.amenity ?? (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
+        const rawType =
+          el.tags?.amenity ??
+          el.tags?.shop ??
+          el.tags?.railway ??
+          (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
         const category = mapCategory(rawType, el.tags);
         if (pLat === undefined || pLng === undefined || category === null) continue;
 
@@ -265,8 +305,12 @@ interface NominatimItem {
   extratags?: Record<string, string>;
 }
 
-async function fetchFromNominatim(lat: number, lng: number): Promise<NearbyPlaceDto[]> {
-  const delta = 0.06;
+async function fetchFromNominatim(
+  lat: number,
+  lng: number,
+  radiusMeters = DEFAULT_SEARCH_RADIUS_METERS,
+): Promise<NearbyPlaceDto[]> {
+  const delta = Math.max(0.05, Math.min(0.15, radiusMeters / 111000));
   const viewbox = `${lng - delta},${lat + delta},${lng + delta},${lat - delta}`;
   const categories: NearbyPlaceDto['category'][] = ['police', 'hospital', 'fire_station', 'pharmacy'];
   const controller = new AbortController();
@@ -748,12 +792,17 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
   router.get('/nearby-help', async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
+    const rawRadius = Number(req.query.radius);
+    const radiusMeters =
+      Number.isFinite(rawRadius) && rawRadius >= 1000 && rawRadius <= 25000
+        ? rawRadius
+        : DEFAULT_SEARCH_RADIUS_METERS;
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       res.status(400).json({ error: 'Valid lat and lng query parameters are required.' });
       return;
     }
 
-    const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}`;
+    const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}:${radiusMeters}`;
     const cached = nearbyCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json(cached.payload);
@@ -764,9 +813,14 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     const projectNumber = process.env.GOOGLE_CLOUD_PROJECT_NUMBER?.trim();
 
     if (apiKey && !apiKey.startsWith('MY_')) {
-      const gPlaces = await fetchFromGooglePlaces(lat, lng, apiKey, projectNumber);
+      const gPlaces = await fetchFromGooglePlaces(lat, lng, radiusMeters, apiKey, projectNumber);
       if (gPlaces !== null && gPlaces.length > 0) {
-        const payload = { source: 'google_places', projectNumber: projectNumber ?? null, places: gPlaces };
+        const payload = {
+          source: 'google_places',
+          radiusMeters,
+          projectNumber: projectNumber ?? null,
+          places: gPlaces,
+        };
         nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
         res.json(payload);
         return;
@@ -774,9 +828,14 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     }
 
     try {
-      const osmPlaces = await fetchFromOverpass(lat, lng);
+      const osmPlaces = await fetchFromOverpass(lat, lng, radiusMeters);
       if (osmPlaces.length > 0) {
-        const payload = { source: 'openstreetmap', projectNumber: projectNumber ?? null, places: osmPlaces };
+        const payload = {
+          source: 'openstreetmap',
+          radiusMeters,
+          projectNumber: projectNumber ?? null,
+          places: osmPlaces,
+        };
         nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
         res.json(payload);
         return;
@@ -786,8 +845,13 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     }
 
     try {
-      const nomPlaces = await fetchFromNominatim(lat, lng);
-      const payload = { source: 'nominatim', projectNumber: projectNumber ?? null, places: nomPlaces };
+      const nomPlaces = await fetchFromNominatim(lat, lng, radiusMeters);
+      const payload = {
+        source: 'nominatim',
+        radiusMeters,
+        projectNumber: projectNumber ?? null,
+        places: nomPlaces,
+      };
       if (nomPlaces.length > 0) {
         nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
       }

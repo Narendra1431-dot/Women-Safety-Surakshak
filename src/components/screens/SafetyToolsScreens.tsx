@@ -1340,14 +1340,24 @@ function toDateTimeLocalValue(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function sanitizeForCommunityFeed(text: string): string {
+  return text
+    .replace(/\+?\d[\d\s\-()]{6,}\d/g, '[redacted-number]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .trim();
+}
+
 export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element {
   const { t } = useTranslation();
   const userId = useAuthStore((s) => s.womenSafetyUser?.userId ?? 'guest_user');
+  const userName = useAuthStore((s) => s.womenSafetyUser?.name ?? 'Community Member');
+  const userCity = useAuthStore((s) => s.womenSafetyUser?.city ?? 'India');
   const currentLocation = useLocationStore((s) => s.currentLocation);
   const allReports = useSafetyStore((s) => s.incidentReports);
   const submitIncidentReport = useSafetyStore((s) => s.submitIncidentReport);
   const updateIncidentReport = useSafetyStore((s) => s.updateIncidentReport);
   const deleteIncidentReport = useSafetyStore((s) => s.deleteIncidentReport);
+  const createCommunityPost = useSafetyStore((s) => s.createCommunityPost);
   const syncPendingIncidents = useSafetyStore((s) => s.syncPendingIncidents);
 
   const ownReports = useMemo(
@@ -1360,6 +1370,7 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
   const [category, setCategory] = useState<UnsafeAreaCategory>('harassment_reported');
   const [incidentAtInput, setIncidentAtInput] = useState(() => toDateTimeLocalValue(Date.now()));
   const [isAnonymous, setIsAnonymous] = useState(true);
+  const [shareWithCommunity, setShareWithCommunity] = useState(true);
   const [photos, setPhotos] = useState<IncidentEvidencePhoto[]>([]);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1455,6 +1466,7 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (title.trim().length < APP_CONFIG.INCIDENT_TITLE_MIN_LENGTH) {
       setError(`Title must be at least ${APP_CONFIG.INCIDENT_TITLE_MIN_LENGTH} characters.`);
       return;
@@ -1483,6 +1495,26 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
 
     setIsSubmitting(true);
     setUploadProgress(35);
+    let communityPostId: string | null = null;
+    if (shareWithCommunity) {
+      const safeTitle = sanitizeForCommunityFeed(title);
+      const safeDesc = sanitizeForCommunityFeed(description);
+      const post = createCommunityPost(
+        isAnonymous ? 'anonymous_member' : userId,
+        isAnonymous ? 'Anonymous Member' : userName,
+        {
+          type: 'incident',
+          content: `[${t(UNSAFE_CATEGORY_LABEL_KEY[category])}] ${safeTitle}: ${safeDesc}`.slice(
+            0,
+            APP_CONFIG.COMMUNITY_POST_MAX_LENGTH,
+          ),
+          isAnonymous,
+          city: userCity,
+          state: userCity,
+        },
+      );
+      communityPostId = post.id;
+    }
     const created = submitIncidentReport({
       reportedBy: userId,
       title: title.trim(),
@@ -1495,6 +1527,8 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
         ? `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`
         : 'GPS unavailable',
       isAnonymous,
+      shareWithCommunity,
+      communityPostId,
       incidentAt,
       photos,
       uploadProgress: 50,
@@ -1698,6 +1732,18 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
           />
           Submit anonymously (hide my name & phone)
         </label>
+
+        {!editingReportId && (
+          <label className="flex items-center gap-2 text-xs font-medium text-ink dark:text-off-white">
+            <input
+              type="checkbox"
+              checked={shareWithCommunity}
+              onChange={(e) => setShareWithCommunity(e.target.checked)}
+              className="rounded accent-shakti-purple"
+            />
+            Share with Community Feed (sanitized; personal info is redacted)
+          </label>
+        )}
 
         <button
           type="submit"

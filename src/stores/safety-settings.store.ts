@@ -44,6 +44,7 @@ export interface ExtendedSafetySettings {
   fakeCallVoiceProfile: 'mother' | 'sister' | 'friend';
   fakeCallSpeakerDefault: boolean;
   fakeCallAutoConversation: boolean;
+  fakeCallRingtoneVolume: number;
   // Nearby Help
   nearbyHelpCategories: {
     police: boolean;
@@ -86,13 +87,14 @@ export const DEFAULT_EXTENDED_SAFETY_SETTINGS: ExtendedSafetySettings = {
   fakeCallVoiceProfile: 'mother',
   fakeCallSpeakerDefault: true,
   fakeCallAutoConversation: true,
+  fakeCallRingtoneVolume: 0.95,
   nearbyHelpCategories: {
     police: true,
     hospital: true,
     fire_station: true,
     pharmacy: true,
   },
-  nearbyHelpRadiusMeters: 5000,
+  nearbyHelpRadiusMeters: 10000,
   nearbyHelpAutoRefresh: true,
   appLockEnabled: false,
   biometricUnlockEnabled: false,
@@ -195,6 +197,12 @@ export function migrateSafetySettings(raw: unknown): ExtendedSafetySettings {
       typeof parsed.fakeCallSpeakerDefault === 'boolean' ? parsed.fakeCallSpeakerDefault : true,
     fakeCallAutoConversation:
       typeof parsed.fakeCallAutoConversation === 'boolean' ? parsed.fakeCallAutoConversation : true,
+    fakeCallRingtoneVolume:
+      typeof parsed.fakeCallRingtoneVolume === 'number' &&
+      parsed.fakeCallRingtoneVolume >= 0 &&
+      parsed.fakeCallRingtoneVolume <= 1
+        ? parsed.fakeCallRingtoneVolume
+        : 0.95,
     nearbyHelpCategories: {
       police: parsed.nearbyHelpCategories?.police ?? true,
       hospital: parsed.nearbyHelpCategories?.hospital ?? true,

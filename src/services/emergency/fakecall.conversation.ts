@@ -1,4 +1,5 @@
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import type { Language } from '@/types/user.types';
 
 export type FakeCallLanguage = Language;
@@ -46,6 +47,7 @@ export interface FakeCallSessionContext {
   greetingPlayed: boolean;
   lastCallerLine: string;
   usedReplyKeys: string[];
+  usedLines: string[];
   silenceRetries: number;
   maxSilenceRetries: number;
   dialogueState: FakeCallAvatarState;
@@ -53,6 +55,12 @@ export interface FakeCallSessionContext {
 
 type ReplyKey =
   | 'identityReply'
+  | 'areYouOkay'
+  | 'whereNow'
+  | 'someoneWithYou'
+  | 'whyWorried'
+  | 'comeThere'
+  | 'stayOnCall'
   | 'travelCheck'
   | 'homeReassurance'
   | 'transitSafety'
@@ -63,6 +71,19 @@ type ReplyKey =
   | 'silencePrompt2'
   | 'offlineFallback';
 
+const GENERAL_CONVERSATION_KEYS: ReplyKey[] = [
+  'areYouOkay',
+  'whereNow',
+  'someoneWithYou',
+  'whyWorried',
+  'comeThere',
+  'stayOnCall',
+  'travelCheck',
+  'arrivalSoon',
+  'homeReassurance',
+  'generalFollowUp',
+];
+
 const SCRIPTED_DIALOGUE: Record<
   FakeCallLanguage,
   {
@@ -72,18 +93,24 @@ const SCRIPTED_DIALOGUE: Record<
 > = {
   en: {
     greeting: (caller) =>
-      `Hi, it's ${caller}. Where are you right now? Are you outside?`,
+      `Hi, it's ${caller}. Where are you now? Are you okay?`,
     replies: {
-      identityReply: (caller) => `It's ${caller}, your friend. Are you outside right now?`,
+      identityReply: (caller) => `It's ${caller}, your friend. Where are you right now?`,
+      areYouOkay: () => 'Are you okay? You sound a little tense, tell me what is happening.',
+      whereNow: () => 'Where are you now? Tell me the nearest shop or main road you see.',
+      someoneWithYou: () => 'Is someone with you right now, or are you walking alone?',
+      whyWorried: () => 'Why do you sound worried? Take a breath and keep talking to me.',
+      comeThere: () => 'Do you need me to come there? I can leave right now and meet you.',
+      stayOnCall: () => 'Should I stay on the call with you until you reach inside safely?',
       travelCheck: () => 'Okay, where are you going? Are you feeling safe?',
-      homeReassurance: () => "That's good. Stay on the line and let me know when you reach home.",
+      homeReassurance: () => "That's good. Keep walking steadily and tell me the moment you reach home.",
       transitSafety: () =>
-        'Got it. Share the auto or cab number out loud so people around hear you are on a call.',
+        'Got it. Read the auto or cab number out loud so people nearby hear you are on a call with me.',
       arrivalSoon: () => 'I am just two minutes away from the main gate. Keep talking to me.',
       unsafeGuidance: () =>
-        'Stay on the line with me. Walk toward a well-lit shop or main road right now.',
+        'Stay on the line with me. Walk toward a well-lit shop or crowded main road right now.',
       generalFollowUp: () =>
-        'I am right here on the phone with you. Keep walking steadily and tell me what you see ahead.',
+        'I am right here with you. Tell me what you see ahead so I know your route.',
       silencePrompt1: () => 'Hello? Can you hear me? Say yes if you are still walking.',
       silencePrompt2: () => 'I am still on the line with you. Tap a reply or keep walking safely.',
       offlineFallback: () =>
@@ -92,18 +119,24 @@ const SCRIPTED_DIALOGUE: Record<
   },
   te: {
     greeting: (caller) =>
-      `హలో, నేను ${caller} మాట్లాడుతున్నాను. నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు? బయట ఉన్నావా?`,
+      `హలో, నేను ${caller} మాట్లాడుతున్నాను. నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు? బాగున్నావా?`,
     replies: {
-      identityReply: (caller) => `నేను ${caller} ని. నువ్వు ఇప్పుడు బయట ఉన్నావా?`,
-      travelCheck: () => 'సరే, ఎక్కడికి వెళ్తున్నావు? నువ్వు సురక్షితంగా ఉన్నావా?',
-      homeReassurance: () => 'మంచిది. ఇంటికి చేరే వరకు లైన్‌లోనే ఉండు, చేరిన తర్వాత చెప్పు.',
+      identityReply: (caller) => `నేను ${caller} ని. నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు?`,
+      areYouOkay: () => 'నువ్వు బాగున్నావా? నీ గొంతు కొంచెం ఆందోళనగా ఉంది, ఏమైంది?',
+      whereNow: () => 'నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు? దగ్గరలో ఏ దుకాణం లేదా మెయిన్ రోడ్ ఉందో చెప్పు.',
+      someoneWithYou: () => 'నీతో ఎవరైనా ఉన్నారా, లేక ఒంటరిగా నడుస్తున్నావా?',
+      whyWorried: () => 'ఎందుకు కంగారుగా మాట్లాడుతున్నావు? భయపడకు, నాతో మాట్లాడుతూ ఉండు.',
+      comeThere: () => 'నేను అక్కడికి రావాలా? చెప్పు, నేను ఇప్పుడే బయలుదేరతాను.',
+      stayOnCall: () => 'నువ్వు సురక్షితంగా లోపలికి వెళ్లే వరకు నేను కాల్‌లోనే ఉండాలా?',
+      travelCheck: () => 'సరే, ఎటు వైపు వెళ్తున్నావు? సిగ్నల్ దాటిన తర్వాత చెప్పు.',
+      homeReassurance: () => 'మంచిది. ఇంటికి చేరే వరకు లైన్‌లోనే ఉండు, చేరిన వెంటనే చెప్పు.',
       transitSafety: () =>
         'సరే, ఆటో లేదా క్యాబ్ నంబర్ గట్టిగా చెప్పు, నేను లైన్‌లో వింటున్నాను.',
       arrivalSoon: () => 'నేను ఇంకా రెండు నిమిషాల్లో మెయిన్ గేట్ దగ్గరకు వస్తున్నాను. మాట్లాడుతూ ఉండు.',
       unsafeGuidance: () =>
         'భయపడకు, నాతో లైన్‌లోనే ఉండు. వెలుతురు ఉన్న దుకాణం లేదా మెయిన్ రోడ్ వైపు నడువు.',
       generalFollowUp: () =>
-        'నేను నీతో ఫోన్‌లోనే ఉన్నాను. జాగ్రత్తగా నడుస్తూ ముందు ఏముందో చెప్పు.',
+        'నేను నీతో ఫోన్‌లోనే ఉన్నాను. ముందు ఏముందో చెప్పు, నేను వింటున్నాను.',
       silencePrompt1: () => 'హలో? నా మాట వినిపిస్తుందా? నడుస్తుంటే సరే అని చెప్పు.',
       silencePrompt2: () => 'నేను ఇంకా లైన్‌లోనే ఉన్నాను. సురక్షితంగా నడుస్తూ ఉండు.',
       offlineFallback: () => 'నీ మాట వినిపిస్తోంది. ఫోన్ చేతిలోనే ఉంచుకుని నాతో మాట్లాడుతూ ఉండు.',
@@ -111,12 +144,18 @@ const SCRIPTED_DIALOGUE: Record<
   },
   hi: {
     greeting: (caller) =>
-      `हेलो, मैं ${caller} बोल रही हूँ। तुम अभी कहाँ हो? क्या तुम बाहर हो?`,
+      `हेलो, मैं ${caller} बोल रही हूँ। तुम अभी कहाँ हो? क्या तुम ठीक हो?`,
     replies: {
-      identityReply: (caller) => `मैं ${caller} हूँ। क्या तुम अभी बाहर हो?`,
-      travelCheck: () => 'ठीक है, तुम कहाँ जा रही हो? क्या तुम सुरक्षित हो?',
+      identityReply: (caller) => `मैं ${caller} हूँ। तुम अभी कहाँ हो?`,
+      areYouOkay: () => 'क्या तुम ठीक हो? तुम्हारी आवाज़ थोड़ी घबराई हुई लग रही है।',
+      whereNow: () => 'तुम अभी कहाँ हो? मुझे पास की किसी दुकान या मुख्य सड़क का नाम बताओ।',
+      someoneWithYou: () => 'क्या तुम्हारे साथ कोई है, या तुम अकेली चल रही हो?',
+      whyWorried: () => 'तुम इतनी चिंतित क्यों लग रही हो? गहरी सांस लो और मुझसे बात करती रहो।',
+      comeThere: () => 'क्या मुझे वहाँ आने की ज़रूरत है? बोलो तो मैं अभी निकलती हूँ।',
+      stayOnCall: () => 'क्या मैं तुम्हारे सुरक्षित अंदर पहुँचने तक कॉल पर बनी रहूँ?',
+      travelCheck: () => 'ठीक है, किस तरफ जा रही हो? आगे पहुँचकर मुझे बताना।',
       homeReassurance: () => 'अच्छी बात है। घर पहुँचने पर मुझे बताना, मैं लाइन पर हूँ।',
-      transitSafety: () => 'ऑटो या कैब का नंबर ज़ोर से बताओ, मैं सुन रही हूँ।',
+      transitSafety: () => 'ऑटो या कैब का नंबर ज़ोर से बताओ, ताकि आसपास लोग सुनें कि तुम कॉल पर हो।',
       arrivalSoon: () => 'मैं बस दो मिनट में मेन गेट पर पहुँच रही हूँ। बात करती रहो।',
       unsafeGuidance: () => 'लाइन पर बनी रहो। अभी किसी रोशनी वाली दुकान या मुख्य सड़क की ओर चलो।',
       generalFollowUp: () => 'मैं तुम्हारे साथ कॉल पर हूँ। आराम से चलते हुए बताओ आगे क्या दिख रहा है।',
@@ -127,10 +166,16 @@ const SCRIPTED_DIALOGUE: Record<
   },
   mr: {
     greeting: (caller) =>
-      `हॅलो, मी ${caller} बोलतेय. तू आत्ता कुठे आहेस? बाहेर आहेस का?`,
+      `हॅलो, मी ${caller} बोलतेय. तू आत्ता कुठे आहेस? तू ठीक आहेस का?`,
     replies: {
-      identityReply: (caller) => `मी ${caller} बोलतेय. तू आत्ता बाहेर आहेस का?`,
-      travelCheck: () => 'ठीक आहे, तू कुठे जात आहेस? तू सुरक्षित आहेस का?',
+      identityReply: (caller) => `मी ${caller} बोलतेय. तू आत्ता कुठे आहेस?`,
+      areYouOkay: () => 'तू ठीक आहेस का? तुझा आवाज थोडा घाबरलेला वाटतोय, काय झालं?',
+      whereNow: () => 'तू आत्ता कुठे आहेस? जवळच्या दुकानाचे किंवा मुख्य रस्त्याचे नाव सांग.',
+      someoneWithYou: () => 'तुझ्यासोबत कोणी आहे का, की तू एकटीच चालत आहेस?',
+      whyWorried: () => 'तू इतकी काळजीत का वाटतेस? शांत हो आणि माझ्याशी बोलत राहा.',
+      comeThere: () => 'मी तिथे येऊ का? सांग, मी आत्ताच निघते.',
+      stayOnCall: () => 'तू सुरक्षित घरात पोहोचेपर्यंत मी कॉलवर राहू का?',
+      travelCheck: () => 'ठीक आहे, कोणत्या दिशेने जात आहेस? पुढे पोहोचल्यावर सांग.',
       homeReassurance: () => 'छान. घरी पोहोचल्यावर मला कळव, मी लाईनवर आहे.',
       transitSafety: () => 'रिक्षा किंवा कॅबचा नंबर मोठ्याने सांग, मी ऐकत आहे.',
       arrivalSoon: () => 'मी दोन मिनिटांत मुख्य गेटजवळ येत आहे. बोलत राहा.',
@@ -155,19 +200,29 @@ export function createFakeCallContext(
     greetingPlayed: false,
     lastCallerLine: '',
     usedReplyKeys: [],
+    usedLines: [],
     silenceRetries: 0,
     maxSilenceRetries: 2,
     dialogueState: 'INCOMING',
   };
 }
 
-function pickUnusedKey(candidates: ReplyKey[], used: string[]): ReplyKey {
-  for (const key of candidates) {
-    if (!used.includes(key)) return key;
+function pickUnusedKey(
+  candidates: ReplyKey[],
+  usedKeys: string[],
+  usedLines: string[],
+  pack: (typeof SCRIPTED_DIALOGUE)['en'],
+  callerName: string,
+): ReplyKey {
+  const pool = [...candidates, ...GENERAL_CONVERSATION_KEYS];
+  for (const key of pool) {
+    const line = pack.replies[key](callerName);
+    if (!usedKeys.includes(key) && !usedLines.includes(line)) {
+      return key;
+    }
   }
-  // If all candidates were used, pick one that is NOT the very last key used
-  const lastKey = used[used.length - 1];
-  return candidates.find((k) => k !== lastKey) ?? candidates[0]!;
+  const lastKey = usedKeys[usedKeys.length - 1];
+  return pool.find((k) => k !== lastKey) ?? candidates[0]!;
 }
 
 export function generateNextCallerResponse(
@@ -187,6 +242,7 @@ export function generateNextCallerResponse(
         turnIndex: ctx.turnIndex + 1,
         greetingPlayed: true,
         lastCallerLine: line,
+        usedLines: [...(ctx.usedLines ?? []), line],
       },
     };
   }
@@ -212,6 +268,7 @@ export function generateNextCallerResponse(
         silenceRetries: ctx.silenceRetries + 1,
         lastCallerLine: line,
         usedReplyKeys: [...ctx.usedReplyKeys, key],
+        usedLines: [...(ctx.usedLines ?? []), line],
       },
     };
   }
@@ -225,6 +282,7 @@ export function generateNextCallerResponse(
         turnIndex: ctx.turnIndex + 1,
         lastCallerLine: line,
         usedReplyKeys: [...ctx.usedReplyKeys, 'offlineFallback'],
+        usedLines: [...(ctx.usedLines ?? []), line],
       },
     };
   }
@@ -233,22 +291,24 @@ export function generateNextCallerResponse(
   let candidates: ReplyKey[];
 
   if (/who|name|kaun|kon|evaru|ఎవరు|कौन/.test(text)) {
-    candidates = ['identityReply', 'travelCheck', 'generalFollowUp'];
+    candidates = ['identityReply', 'whereNow', 'areYouOkay'];
   } else if (/home|house|reach|arrived|ఇంటి|घर|घरी/.test(text)) {
-    candidates = ['homeReassurance', 'arrivalSoon', 'generalFollowUp'];
-  } else if (/scared|follow|help|unsafe|danger|భయం|సహాయం|डर|मदद/.test(text)) {
-    candidates = ['unsafeGuidance', 'arrivalSoon', 'travelCheck'];
-  } else if (/cab|auto|bus|metro|rickshaw|train|ఆటో|క్యాబ్|బస్సు|ऑटो/.test(text)) {
-    candidates = ['transitSafety', 'homeReassurance', 'arrivalSoon'];
-  } else if (/travel|outside|walking|way|going|yes|yeah|ప్రయాణం|బయట|అవును|हाँ|हो/.test(text)) {
-    candidates = ['travelCheck', 'arrivalSoon', 'homeReassurance', 'generalFollowUp'];
-  } else if (/near|gate|minute|coming|దగ్గర|వస్తున్నా|గేట్|पास/.test(text)) {
-    candidates = ['arrivalSoon', 'homeReassurance', 'generalFollowUp'];
+    candidates = ['homeReassurance', 'stayOnCall', 'arrivalSoon'];
+  } else if (/scared|follow|help|unsafe|danger|worried|tense|భయం|సహాయం|डर|मदद|भीती/.test(text)) {
+    candidates = ['unsafeGuidance', 'whyWorried', 'someoneWithYou', 'comeThere', 'stayOnCall'];
+  } else if (/alone|someone|person|man|stranger|ఒంటరి|अकेली|एकटी/.test(text)) {
+    candidates = ['someoneWithYou', 'comeThere', 'unsafeGuidance', 'stayOnCall'];
+  } else if (/cab|auto|bus|metro|rickshaw|train|ఆటో|క్యాబ్|బస్సు|ऑटो|रिक्षा/.test(text)) {
+    candidates = ['transitSafety', 'whereNow', 'stayOnCall', 'arrivalSoon'];
+  } else if (/travel|outside|walking|way|going|yes|yeah|okay|ప్రయాణం|బయట|అవును|हाँ|हो/.test(text)) {
+    candidates = ['travelCheck', 'whereNow', 'areYouOkay', 'someoneWithYou', 'comeThere', 'stayOnCall'];
+  } else if (/near|gate|minute|coming|దగ్గర|వస్తున్నా|గేట్|पास|जवळ/.test(text)) {
+    candidates = ['arrivalSoon', 'stayOnCall', 'homeReassurance'];
   } else {
-    candidates = ['travelCheck', 'homeReassurance', 'arrivalSoon', 'generalFollowUp'];
+    candidates = ['areYouOkay', 'whereNow', 'someoneWithYou', 'whyWorried', 'comeThere', 'stayOnCall'];
   }
 
-  const chosenKey = pickUnusedKey(candidates, ctx.usedReplyKeys);
+  const chosenKey = pickUnusedKey(candidates, ctx.usedReplyKeys, ctx.usedLines ?? [], pack, ctx.callerName);
   const line = pack.replies[chosenKey](ctx.callerName);
 
   return {
@@ -259,6 +319,7 @@ export function generateNextCallerResponse(
       silenceRetries: 0,
       lastCallerLine: line,
       usedReplyKeys: [...ctx.usedReplyKeys, chosenKey],
+      usedLines: [...(ctx.usedLines ?? []), line],
     },
   };
 }
@@ -269,7 +330,7 @@ export async function speakFakeCallLine(
   muted: boolean,
   voiceProfile?: FakeCallVoiceProfile,
 ): Promise<{ spoken: boolean; error?: string }> {
-  if (muted) return { spoken: false };
+  if (muted || sosAudioSuppressor.isSuppressed()) return { spoken: false };
   if (isAndroidNativeApp()) {
     try {
       const res = await SurakshakNative.speakText({

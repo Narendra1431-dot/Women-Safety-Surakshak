@@ -243,7 +243,8 @@
     "disguiseChannelName": "Calculator",
     "shakeUnavailable": "Shake detection is unavailable on this device (no accelerometer access).",
     "shakeBatteryTitle": "Keep shake-to-SOS working",
-    "shakeBatteryBody": "Battery Saver or battery optimisation can stop shake detection when your phone is locked. Set Women Safety to Unrestricted battery use for reliable SOS."
+    "shakeBatteryBody": "Battery Saver or battery optimisation can stop shake detection when your phone is locked. Set Women Safety to Unrestricted battery use for reliable SOS.",
+    "ringtoneVolume": "Ringtone Volume"
   },
   "map": {
     "title": "Safety Map",

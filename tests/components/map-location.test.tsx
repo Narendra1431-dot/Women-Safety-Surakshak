@@ -109,10 +109,10 @@ describe('Real GPS & MapScreen Nearby Help', () => {
       'https://www.google.com/maps/dir/?api=1&destination=12.972,77.595',
     );
 
-    // Direct service test on network failure
-    fetchMock.mockResolvedValueOnce(new Response('Server Error', { status: 503 }));
+    // Direct service test when all providers return HTTP 503
+    fetchMock.mockResolvedValue(new Response('Server Error', { status: 503 }));
     await expect(fetchRealNearbyHelpPlaces(12.9716, 77.5946)).rejects.toThrow(
-      'Nearby help request failed with HTTP 503',
+      /HTTP 503|Unable to load/i,
     );
   });
 });
