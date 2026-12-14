@@ -20,3 +20,5 @@ Every phase must pass:
 | **Invalid Phone Input** | Rejected by `validateIndianPhone` with clear localized validation error. |
 | **Incident Delete** | Requires explicit confirmation before removal. |
 | **Offline Sync Failure** | Retries with backoff; preserves local record without data loss. |
+| **Safe Check-In Stale/Inaccurate GPS** | Fixes >50m accuracy or >120s age are filtered without advancing or resetting stationary detection. |
+| **Safe Check-In Missing Response** | Repeats reminders; never escalates unless `autoEscalateConsent` was explicitly accepted; enforces 60s escalation cooldown. |

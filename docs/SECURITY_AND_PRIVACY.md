@@ -5,7 +5,8 @@
 1. **No Fabricated Emergency Telemetry**: Never fake SMS delivery, GPS coordinates, nearby facility phone numbers, peer devices, or audio recording completion.
 2. **No Hardcoded Personal Data in Production**: Remove demo profiles (`Ananya Sharma`), demo phone numbers (`+919876543210`), and hardcoded coordinates (`19.076, 72.8777` Mumbai) from production emergency flows.
 3. **Least-Privilege & Ownership**: Users can only read, edit, or delete their own incident reports, SOS logs, recordings, and emergency contacts.
-4. **Explicit Consent**: Required before automatic Safe Check-In escalation, Safety Radar discovery/broadcast, and microphone audio recording.
+4. **Explicit Consent**: Required before automatic Safe Check-In escalation (`autoEscalateConsent` + `consentAcceptedAt`), Safety Radar discovery/broadcast, and microphone audio recording. Missing a check-in response never triggers auto-escalation without prior explicit user consent.
+5. **Check-In Location Minimization**: Users can disable GPS coordinate inclusion (`locationSharingEnabled: false`) in Safe Check-In escalations; inaccurate (>50m) or stale (>120s) GPS fixes are rejected.
 
 ## 2. Application Security Controls
 

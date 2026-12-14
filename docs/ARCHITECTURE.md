@@ -23,6 +23,7 @@ SURAKSHAK is a cross-platform women-safety platform targeting:
   - `/api/nearby-help` — Google Places API (New) with Overpass fallback
   - `/api/sos/events` — SOS event logging, idempotency check, and SMS status tracking (Phase 1)
   - `/api/incidents` — Incident report CRUD & sync endpoints with ownership checks (Phase 1)
+  - `/api/checkin/sessions` & `/api/checkin/escalations` — Safe Check-In session & deduplicated escalation logging (Phase 2; in-memory until Phase 9; `x-user-id` is temporary until Firebase Auth)
 - Input validation via `zod`, per-IP rate limiting, and security headers.
 
 ## 4. Platform Honesty & Capability Boundaries

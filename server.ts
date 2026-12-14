@@ -355,11 +355,80 @@ interface StoredSosEvent extends z.infer<typeof sosEventSchema> {
   receivedAt: number;
 }
 
+const checkinSessionSchema = z.object({
+  id: z.string().min(1).max(100),
+  intervalMinutes: z.number().int().min(1).max(480),
+  stationaryDetectionEnabled: z.boolean(),
+  autoEscalateConsent: z.boolean(),
+  consentAcceptedAt: z.number().finite().nullable(),
+  locationSharingEnabled: z.boolean(),
+  state: z.enum([
+    'idle',
+    'monitoring',
+    'reminder_pending',
+    'safe',
+    'help_requested',
+    'cancelled',
+    'escalating',
+    'escalated',
+    'failed',
+  ]),
+  startedAt: z.number().finite(),
+});
+
+const checkinSessionPatchSchema = z.object({
+  state: z
+    .enum([
+      'idle',
+      'monitoring',
+      'reminder_pending',
+      'safe',
+      'help_requested',
+      'cancelled',
+      'escalating',
+      'escalated',
+      'failed',
+    ])
+    .optional(),
+  missedCount: z.number().int().min(0).max(100).optional(),
+});
+
+const checkinEscalationSchema = z.object({
+  id: z.string().min(1).max(100),
+  sessionId: z.string().min(1).max(100),
+  timestamp: z.number().finite(),
+  triggerReason: z.enum(['help_requested', 'missed_checkin_auto_escalation']),
+  status: z.enum([
+    'requested',
+    'handoff_opened',
+    'queued',
+    'sent',
+    'delivered',
+    'failed',
+    'unknown',
+  ]),
+  recipientCount: z.number().int().min(0).max(50),
+  locationShared: z.boolean(),
+});
+
+interface StoredCheckinSession extends z.infer<typeof checkinSessionSchema> {
+  userId: string;
+  missedCount: number;
+  updatedAt: number;
+}
+
+interface StoredCheckinEscalation extends z.infer<typeof checkinEscalationSchema> {
+  userId: string;
+  receivedAt: number;
+}
+
 export function createApiRouter(): express.Router {
   const router = express.Router();
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
   const sosEventsStore: StoredSosEvent[] = [];
   const incidentsStore = new Map<string, StoredIncident>();
+  const checkinSessionsStore = new Map<string, StoredCheckinSession>();
+  const checkinEscalationsStore: StoredCheckinEscalation[] = [];
 
   // Security headers + per-IP rate limiting for /api/*
   router.use((req: Request, res: Response, next: NextFunction) => {
@@ -508,6 +577,106 @@ export function createApiRouter(): express.Router {
     }
     incidentsStore.delete(req.params.id);
     res.json({ deleted: true, id: req.params.id });
+  });
+
+  // Safe Check-In sessions & escalations (in-memory; x-user-id is temporary until Firebase Auth in Phase 9)
+  router.get('/checkin/sessions', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const sessions = Array.from(checkinSessionsStore.values())
+      .filter((s) => s.userId === userId)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    res.json({ sessions });
+  });
+
+  router.post('/checkin/sessions', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const parsed = checkinSessionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid check-in session payload.', issues: parsed.error.issues });
+      return;
+    }
+    const stored: StoredCheckinSession = {
+      ...parsed.data,
+      userId,
+      missedCount: 0,
+      updatedAt: Date.now(),
+    };
+    checkinSessionsStore.set(stored.id, stored);
+    res.status(201).json({ session: stored });
+  });
+
+  router.patch('/checkin/sessions/:id', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const existing = checkinSessionsStore.get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Check-in session not found.' });
+      return;
+    }
+    if (existing.userId !== userId) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const parsed = checkinSessionPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid session update payload.', issues: parsed.error.issues });
+      return;
+    }
+    const updated: StoredCheckinSession = {
+      ...existing,
+      ...parsed.data,
+      updatedAt: Date.now(),
+    };
+    checkinSessionsStore.set(updated.id, updated);
+    res.json({ session: updated });
+  });
+
+  router.get('/checkin/escalations', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const escalations = checkinEscalationsStore.filter((e) => e.userId === userId).slice(0, 50);
+    res.json({ escalations });
+  });
+
+  router.post('/checkin/escalations', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const parsed = checkinEscalationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid escalation payload.', issues: parsed.error.issues });
+      return;
+    }
+    const duplicate = checkinEscalationsStore.find(
+      (e) => e.id === parsed.data.id && e.userId === userId,
+    );
+    if (duplicate) {
+      res.status(200).json({ escalation: duplicate, deduplicated: true });
+      return;
+    }
+    const stored: StoredCheckinEscalation = {
+      ...parsed.data,
+      userId,
+      receivedAt: Date.now(),
+    };
+    checkinEscalationsStore.unshift(stored);
+    res.status(201).json({ escalation: stored, deduplicated: false });
   });
 
   router.get('/nearby-help', async (req: Request, res: Response) => {

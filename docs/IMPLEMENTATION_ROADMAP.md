@@ -9,9 +9,9 @@ Phased execution plan aligned with Section 16 of the Master Development Prompt. 
   - Upgrade SOS: configurable activation gesture (3-tap / hold / instant), primary & secondary contact selection, duplicate-trigger lock, honest SMS status lifecycle (`draft_requested`, `handoff_opened`, `queued`, `provider_accepted`, `sent`, `delivered`, `failed`, `unknown`), `sms:` & `tel:` handoff with clear web-composer disclosure, SOS event history, retry/failure handling, network & permission status.
   - Upgrade Incident Reporting: unique incident ID, status lifecycle (`draft`, `queued_offline`, `submitted`, `synced`, `under_review`, `acknowledged`, `closed`), edit permitted details, delete with confirmation, optional photo evidence with upload progress, search, category/date filters, detail modal, and offline queue.
   - Backend API endpoints in `server.ts` for `/api/sos/events` and `/api/incidents` with Zod validation and rate limiting.
-- **Phase 2 — Safe Check-In & Emergency Escalation**
-  - Multi-fix GPS accuracy filtering, 5-minute stationary detection, `I AM SAFE` / `I NEED HELP` / `CANCEL / NOT NOW` prompt, configurable repeat reminders, missed check-in tracking, explicit escalation consent, and browser background-execution disclosure.
-- **Phase 3 — Real Google Maps & Nearby Emergency Services**
+- **Phase 2 — Safe Check-In & Emergency Escalation** *(Completed for Web + Shared Engine)*
+  - Multi-fix GPS accuracy filtering, 5-minute stationary detection, `I AM SAFE` / `I NEED HELP` / `CANCEL / NOT NOW` prompt, configurable repeat reminders, missed check-in tracking, explicit escalation consent, `/api/checkin/sessions` + `/api/checkin/escalations`, and browser background-execution disclosure.
+- **Phase 3 — Real Google Maps & Nearby Emergency Services** *(Next)*
   - Integrate `@vis.gl/react-google-maps`, Roadmap/Satellite/Terrain/Hybrid/Traffic/Full-screen/Compass, real GPS marker (no Mumbai fallback), route display & ETA, and separate national helplines from verified facility phone numbers with data-source attribution.
 - **Phase 4 — Women Safety Radar & Encrypted Communication**
   - Priority 1 (Internet) -> Priority 2 (LAN/WebSocket) -> Priority 3 (Native BLE GATT) transport manager, ECDH/AES-GCM/HMAC, replay protection, hop limits, store-and-forward, full message lifecycle, share-once vs live-duration sharing.

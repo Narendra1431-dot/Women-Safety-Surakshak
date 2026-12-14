@@ -1,6 +1,7 @@
 import { Info, Map as MapIcon, ShieldCheck, User, Users } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { CheckInReminderModal } from '@/components/features/checkin/CheckInReminderModal';
 import {
   FakeCallScheduler,
   IncomingCallOverlay,
@@ -27,6 +28,10 @@ import { LiveLocationScreen, SafeJourneyScreen } from '@/components/screens/Trac
 import { APP_CONFIG } from '@/constants/config';
 import type { AppRoute } from '@/constants/routes';
 import { STORAGE_KEYS } from '@/constants/storage';
+import {
+  buildCheckInEscalationMessage,
+  shouldTriggerAutoEscalation,
+} from '@/services/checkin/checkin.engine';
 import { requestFreshLocation, watchLiveLocation } from '@/services/location.service';
 import { sirenService } from '@/services/siren.service';
 import { useAuthStore } from '@/stores/auth.store';
@@ -73,6 +78,15 @@ export default function App(): React.JSX.Element {
   const logSmsAlert = useSafetyStore((s) => s.logSmsAlert);
   const customSosTemplate = useSafetyStore((s) => s.customSosTemplate);
   const syncPendingIncidents = useSafetyStore((s) => s.syncPendingIncidents);
+  const checkInActive = useSafetyStore((s) => s.checkInActive);
+  const checkInState = useSafetyStore((s) => s.checkInState);
+  const nextCheckInAt = useSafetyStore((s) => s.nextCheckInAt);
+  const nextRepeatReminderAt = useSafetyStore((s) => s.nextRepeatReminderAt);
+  const processCheckInLocationFix = useSafetyStore((s) => s.processCheckInLocationFix);
+  const triggerCheckInReminder = useSafetyStore((s) => s.triggerCheckInReminder);
+  const respondToCheckIn = useSafetyStore((s) => s.respondToCheckIn);
+  const recordCheckInEscalation = useSafetyStore((s) => s.recordCheckInEscalation);
+  const updateCheckInEscalation = useSafetyStore((s) => s.updateCheckInEscalation);
 
   const isDisguiseEnabled = useDisguiseStore((s) => s.isEnabled);
   const isDisguiseUnlocked = useDisguiseStore((s) => s.isUnlockedThisSession);
@@ -155,6 +169,143 @@ export default function App(): React.JSX.Element {
     setWomenSafetyUser,
     signInDemoUser,
   ]);
+
+  // Safe Check-In Escalation helper (reuses contact + sms: handoff + server logging)
+  const triggerCheckInEscalation = useCallback(
+    (triggerReason: 'help_requested' | 'missed_checkin_auto_escalation') => {
+      const safety = useSafetyStore.getState();
+      const personal = contacts.filter((c) => !c.isPredefined);
+      const phones = personal.map((c) => c.phone);
+      const names = personal.map((c) => `${c.name} (${c.phone})`);
+      const locUrl =
+        safety.checkInConfig.locationSharingEnabled && currentLocation
+          ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
+          : 'Location sharing disabled or GPS unavailable';
+      const msg = buildCheckInEscalationMessage(
+        womenSafetyUser?.name || 'SURAKSHAK User',
+        locUrl,
+        (i18n.language as Language) || 'en',
+        safety.checkInConfig.locationSharingEnabled,
+      );
+
+      let status: 'requested' | 'handoff_opened' | 'failed' = 'requested';
+      let smsComposerUrl: string | undefined;
+      if (phones.length === 0) {
+        status = 'failed';
+      } else {
+        const handoff = openSmsComposer(phones, msg);
+        smsComposerUrl = handoff.url;
+        status = handoff.opened ? 'handoff_opened' : 'requested';
+        logSmsAlert('checkin_missed', names, [], locUrl, msg, {
+          status: handoff.opened ? 'handoff_opened' : 'draft_requested',
+          recipientPhones: phones,
+        });
+      }
+
+      const attempt = recordCheckInEscalation({
+        sessionId: safety.checkInSessionId ?? 'local_session',
+        triggerReason,
+        status,
+        recipientPhones: phones,
+        locationUrl: locUrl,
+        smsComposerUrl,
+        error: phones.length === 0 ? 'No emergency contacts configured' : undefined,
+        serverSynced: false,
+      });
+
+      const userId = womenSafetyUser?.userId ?? 'guest_user';
+      if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void fetch('/api/checkin/escalations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userId,
+          },
+          body: JSON.stringify({
+            id: attempt.id,
+            sessionId: attempt.sessionId,
+            timestamp: attempt.timestamp,
+            triggerReason: attempt.triggerReason,
+            status: attempt.status,
+            recipientCount: phones.length,
+            locationShared: safety.checkInConfig.locationSharingEnabled,
+          }),
+        })
+          .then((res) => {
+            if (res.ok) {
+              updateCheckInEscalation(attempt.id, { serverSynced: true });
+            }
+          })
+          .catch(() => undefined);
+      }
+    },
+    [
+      contacts,
+      currentLocation,
+      i18n.language,
+      logSmsAlert,
+      recordCheckInEscalation,
+      updateCheckInEscalation,
+      womenSafetyUser?.name,
+      womenSafetyUser?.userId,
+    ],
+  );
+
+  // Feed live GPS fixes to Safe Check-In stationary detector
+  useEffect(() => {
+    if (!checkInActive || !currentLocation) return;
+    const { stationaryTriggered } = processCheckInLocationFix(currentLocation, Date.now());
+    if (stationaryTriggered) {
+      triggerCheckInReminder('stationary_5min');
+    }
+  }, [checkInActive, currentLocation, processCheckInLocationFix, triggerCheckInReminder]);
+
+  // Periodic Safe Check-In timer, repeat reminders & consented auto-escalation
+  useEffect(() => {
+    if (!checkInActive) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const safety = useSafetyStore.getState();
+      if (
+        safety.checkInState === 'monitoring' &&
+        safety.nextCheckInAt &&
+        now >= safety.nextCheckInAt
+      ) {
+        triggerCheckInReminder('interval_elapsed', now);
+        return;
+      }
+      if (
+        safety.checkInState === 'reminder_pending' &&
+        safety.nextRepeatReminderAt &&
+        now >= safety.nextRepeatReminderAt
+      ) {
+        triggerCheckInReminder('repeat_reminder', now);
+        const updated = useSafetyStore.getState();
+        if (
+          shouldTriggerAutoEscalation({
+            state: updated.checkInState,
+            autoEscalateConsent: updated.checkInConfig.autoEscalateConsent,
+            consentAcceptedAt: updated.checkInConfig.consentAcceptedAt,
+            missedCount: updated.checkInMissedCount,
+            maxMissedReminders: updated.checkInConfig.maxMissedReminders,
+            lastEscalationAt: updated.lastEscalationAt,
+            nowMs: now,
+          })
+        ) {
+          triggerCheckInEscalation('missed_checkin_auto_escalation');
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [checkInActive, checkInState, nextCheckInAt, nextRepeatReminderAt, triggerCheckInEscalation, triggerCheckInReminder]);
+  useEffect(() => {
+    const userId = womenSafetyUser?.userId ?? 'guest_user';
+    const handleOnline = (): void => {
+      void syncPendingIncidents(userId);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
   // Auto-sync queued offline incident reports when internet returns
   useEffect(() => {
@@ -478,6 +629,15 @@ export default function App(): React.JSX.Element {
 
       {/* Global Overlays */}
       <SOSCountdownOverlay onCancel={handleCancelSos} onSendNow={dispatchSOS} />
+
+      <CheckInReminderModal
+        onSafe={() => respondToCheckIn('safe')}
+        onHelp={() => {
+          respondToCheckIn('help');
+          triggerCheckInEscalation('help_requested');
+        }}
+        onCancel={() => respondToCheckIn('cancel')}
+      />
 
       <FakeCallScheduler
         visible={fakeCallModalOpen}

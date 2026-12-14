@@ -80,3 +80,55 @@ export interface EvidenceRecordingRecord {
   audioUrl?: string;
   locationUrl?: string;
 }
+
+export type CheckInState =
+  | 'idle'
+  | 'monitoring'
+  | 'reminder_pending'
+  | 'safe'
+  | 'help_requested'
+  | 'cancelled'
+  | 'escalating'
+  | 'escalated'
+  | 'failed';
+
+export type EscalationDeliveryStatus =
+  | 'requested'
+  | 'handoff_opened'
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'unknown';
+
+export interface CheckInSessionConfig {
+  intervalMinutes: number;
+  stationaryDetectionEnabled: boolean;
+  stationaryThresholdMs: number;
+  reminderRepeatSeconds: number;
+  maxMissedReminders: number;
+  autoEscalateConsent: boolean;
+  consentAcceptedAt: number | null;
+  locationSharingEnabled: boolean;
+}
+
+export interface CheckInReminderRecord {
+  id: string;
+  triggeredAt: number;
+  reason: 'interval_elapsed' | 'stationary_5min' | 'repeat_reminder';
+  respondedAt?: number;
+  response?: 'safe' | 'help' | 'cancel' | 'missed';
+}
+
+export interface CheckInEscalationAttempt {
+  id: string;
+  sessionId: string;
+  timestamp: number;
+  triggerReason: 'help_requested' | 'missed_checkin_auto_escalation';
+  status: EscalationDeliveryStatus;
+  recipientPhones: string[];
+  locationUrl: string;
+  smsComposerUrl?: string;
+  error?: string;
+  serverSynced?: boolean;
+}

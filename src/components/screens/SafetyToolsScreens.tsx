@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES } from '@/constants/config';
 import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
 import { UNSAFE_AREA_CATEGORIES, UNSAFE_CATEGORY_LABEL_KEY } from '@/constants/map';
+import { webCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -316,16 +317,42 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
 
 export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
   const { t } = useTranslation();
+  const userId = useAuthStore((s) => s.womenSafetyUser?.userId ?? 'guest_user');
   const contacts = useUserStore((s) => s.emergencyContacts).filter((c) => !c.isPredefined);
   const checkInActive = useSafetyStore((s) => s.checkInActive);
+  const checkInState = useSafetyStore((s) => s.checkInState);
   const checkInIntervalMinutes = useSafetyStore((s) => s.checkInIntervalMinutes);
   const nextCheckInAt = useSafetyStore((s) => s.nextCheckInAt);
+  const checkInMissedCount = useSafetyStore((s) => s.checkInMissedCount);
+  const checkInConfig = useSafetyStore((s) => s.checkInConfig);
+  const checkInReminders = useSafetyStore((s) => s.checkInReminders);
+  const checkInEscalations = useSafetyStore((s) => s.checkInEscalations);
+  const stationaryState = useSafetyStore((s) => s.stationaryState);
+  const lastGpsRejectionReason = useSafetyStore((s) => s.lastGpsRejectionReason);
   const startSafeCheckIn = useSafetyStore((s) => s.startSafeCheckIn);
-  const completeSafeCheckIn = useSafetyStore((s) => s.completeSafeCheckIn);
+  const respondToCheckIn = useSafetyStore((s) => s.respondToCheckIn);
   const stopSafeCheckIn = useSafetyStore((s) => s.stopSafeCheckIn);
+  const updateCheckInConfig = useSafetyStore((s) => s.updateCheckInConfig);
+  const triggerCheckInReminder = useSafetyStore((s) => s.triggerCheckInReminder);
+  const clearCheckInHistory = useSafetyStore((s) => s.clearCheckInHistory);
 
   const [selectedInterval, setSelectedInterval] = useState<number>(checkInIntervalMinutes);
+  const [stationaryEnabled, setStationaryEnabled] = useState<boolean>(
+    checkInConfig.stationaryDetectionEnabled,
+  );
+  const [repeatSeconds, setRepeatSeconds] = useState<number>(checkInConfig.reminderRepeatSeconds);
+  const [locationSharingEnabled, setLocationSharingEnabled] = useState<boolean>(
+    checkInConfig.locationSharingEnabled,
+  );
+  const [autoEscalateConsent, setAutoEscalateConsent] = useState<boolean>(
+    checkInConfig.autoEscalateConsent,
+  );
+  const [platformStatus, setPlatformStatus] = useState<CheckInPlatformStatus | null>(null);
   const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    void webCheckInAdapter.getStatus().then(setPlatformStatus);
+  }, []);
 
   useEffect(() => {
     if (!checkInActive) return;
@@ -334,60 +361,174 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
   }, [checkInActive]);
 
   const remaining = nextCheckInAt ? Math.max(0, Math.floor((nextCheckInAt - now) / 1000)) : 0;
+  const stationaryPct = Math.min(
+    100,
+    Math.round(
+      (stationaryState.stationaryDurationMs / checkInConfig.stationaryThresholdMs) * 100,
+    ),
+  );
+
+  const handleStart = (): void => {
+    const consentAcceptedAt = autoEscalateConsent ? Date.now() : null;
+    const sessionId = startSafeCheckIn(
+      selectedInterval,
+      contacts.map((c) => c.id),
+      {
+        stationaryDetectionEnabled: stationaryEnabled,
+        reminderRepeatSeconds: repeatSeconds,
+        locationSharingEnabled,
+        autoEscalateConsent,
+        consentAcceptedAt,
+      },
+    );
+
+    if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      void fetch('/api/checkin/sessions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userId,
+        },
+        body: JSON.stringify({
+          id: sessionId,
+          intervalMinutes: selectedInterval,
+          stationaryDetectionEnabled: stationaryEnabled,
+          autoEscalateConsent,
+          consentAcceptedAt,
+          locationSharingEnabled,
+          state: 'monitoring',
+          startedAt: Date.now(),
+        }),
+      }).catch(() => undefined);
+    }
+  };
 
   return (
     <div className="space-y-5 pb-6">
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-xl border border-stone/20 bg-white p-2 dark:border-dark-border dark:bg-charcoal cursor-pointer"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <div>
-          <h1 className="text-xl font-extrabold text-ink dark:text-off-white">
-            {t('home.safeCheckin')}
-          </h1>
-          <p className="text-xs text-stone dark:text-dark-text-secondary">
-            Periodic safety confirmation timer
-          </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="rounded-xl border border-stone/20 bg-white p-2 dark:border-dark-border dark:bg-charcoal cursor-pointer"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <div>
+            <h1 className="text-xl font-extrabold text-ink dark:text-off-white">
+              {t('home.safeCheckin')}
+            </h1>
+            <p className="text-xs text-stone dark:text-dark-text-secondary">
+              5-minute stationary detection, reminders & consented escalation
+            </p>
+          </div>
         </div>
+        <span className="rounded-full bg-[#0284C7]/15 px-2.5 py-1 text-[10px] font-bold uppercase text-[#0284C7]">
+          {checkInState.replace('_', ' ')}
+        </span>
       </div>
 
+      {/* Platform Limitation & Permission Disclosure */}
+      {platformStatus && (
+        <div className="rounded-2xl border border-saffron/35 bg-saffron/10 p-3.5 text-xs text-ink dark:text-off-white">
+          <p className="font-bold">
+            Web Monitoring Notice ({platformStatus.permissionState === 'denied' ? 'GPS Permission Denied' : `GPS: ${platformStatus.permissionState}`})
+          </p>
+          <p className="mt-1 text-[11px] text-stone dark:text-dark-text-secondary">
+            {platformStatus.disclosure}
+          </p>
+        </div>
+      )}
+
       {checkInActive ? (
-        <div className="space-y-4 rounded-3xl border border-forest-green/40 bg-white p-6 text-center dark:border-dark-border dark:bg-charcoal">
-          <p className="text-xs font-bold uppercase tracking-wider text-forest-green">
-            Check-In Timer Active ({formatDuration(checkInIntervalMinutes)} interval)
-          </p>
-          <p className="font-mono text-4xl font-black text-ink tabular-nums dark:text-off-white">
-            {formatSecondsAsClock(remaining)}
-          </p>
-          <div className="flex gap-3">
+        <div className="space-y-4 rounded-3xl border border-forest-green/40 bg-white p-6 dark:border-dark-border dark:bg-charcoal">
+          <div className="text-center">
+            <p className="text-xs font-bold uppercase tracking-wider text-forest-green">
+              Check-In Active ({formatDuration(checkInIntervalMinutes)} interval)
+            </p>
+            <p className="mt-1 font-mono text-4xl font-black text-ink tabular-nums dark:text-off-white">
+              {formatSecondsAsClock(remaining)}
+            </p>
+            <p className="mt-1 text-[11px] text-stone dark:text-dark-text-secondary">
+              Missed reminders: {checkInMissedCount} / {checkInConfig.maxMissedReminders} •{' '}
+              {checkInConfig.autoEscalateConsent ? 'Auto-escalation ON' : 'Auto-escalation OFF'}
+            </p>
+          </div>
+
+          {checkInConfig.stationaryDetectionEnabled && (
+            <div className="rounded-2xl bg-off-white p-3.5 dark:bg-near-black">
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span>5-Min Stationary Monitor</span>
+                <span>{stationaryPct}%</span>
+              </div>
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone/20">
+                <div
+                  className="h-full bg-[#0284C7] transition-all"
+                  style={{ width: `${stationaryPct}%` }}
+                />
+              </div>
+              {lastGpsRejectionReason && (
+                <p className="mt-1.5 text-[11px] text-saffron">
+                  Filtered GPS fix: {lastGpsRejectionReason.replace('_', ' ')}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between rounded-2xl border border-stone/15 px-3.5 py-2.5 text-xs dark:border-dark-border">
+            <span className="font-medium text-ink dark:text-off-white">
+              Share GPS Location in Escalations
+            </span>
+            <input
+              type="checkbox"
+              checked={checkInConfig.locationSharingEnabled}
+              onChange={(e) => updateCheckInConfig({ locationSharingEnabled: e.target.checked })}
+              className="accent-shakti-purple"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={completeSafeCheckIn}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-forest-green py-3 text-sm font-bold text-white cursor-pointer"
+              onClick={() => respondToCheckIn('safe')}
+              className="flex items-center justify-center gap-2 rounded-xl bg-forest-green py-3 text-sm font-bold text-white cursor-pointer"
             >
               <CheckCircle2 className="h-4 w-4" />
-              {t('safeCheckin.checkInNow')}
+              I AM SAFE
+            </button>
+            <button
+              type="button"
+              onClick={() => respondToCheckIn('help')}
+              className="flex items-center justify-center gap-2 rounded-xl bg-error-red py-3 text-sm font-bold text-white cursor-pointer"
+            >
+              I NEED HELP
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => triggerCheckInReminder('interval_elapsed')}
+              className="flex-1 rounded-xl border border-stone/25 py-2.5 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white cursor-pointer"
+            >
+              Test Reminder Prompt
             </button>
             <button
               type="button"
               onClick={stopSafeCheckIn}
-              className="rounded-xl border border-stone/25 px-4 py-3 text-sm font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
+              className="flex-1 rounded-xl border border-stone/25 py-2.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
             >
-              Stop
+              Stop Session
             </button>
           </div>
         </div>
       ) : (
-        <div className="space-y-5 rounded-3xl border border-stone/15 bg-white p-6 dark:border-dark-border dark:bg-charcoal">
+        <div className="space-y-4 rounded-3xl border border-stone/15 bg-white p-6 dark:border-dark-border dark:bg-charcoal">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
               Check-In Interval
             </p>
-            <div className="mt-2.5 grid grid-cols-4 gap-2">
+            <div className="mt-2 grid grid-cols-4 gap-2">
               {SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES.map((mins) => (
                 <button
                   key={mins}
@@ -405,18 +546,123 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
             </div>
           </div>
 
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
+              Repeat Reminder Interval
+            </p>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {[30, 60, 120].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setRepeatSeconds(sec)}
+                  className={`rounded-xl border py-2 text-xs font-bold cursor-pointer ${
+                    repeatSeconds === sec
+                      ? 'border-shakti-purple bg-shakti-purple text-white'
+                      : 'border-stone/20 text-ink dark:border-dark-border dark:text-off-white'
+                  }`}
+                >
+                  Every {sec}s
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex items-center justify-between gap-2 text-xs font-medium text-ink dark:text-off-white">
+            <span>5-minute stationary GPS detection (filters drift)</span>
+            <input
+              type="checkbox"
+              checked={stationaryEnabled}
+              onChange={(e) => setStationaryEnabled(e.target.checked)}
+              className="accent-shakti-purple"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-2 text-xs font-medium text-ink dark:text-off-white">
+            <span>Include GPS location in check-in alerts</span>
+            <input
+              type="checkbox"
+              checked={locationSharingEnabled}
+              onChange={(e) => setLocationSharingEnabled(e.target.checked)}
+              className="accent-shakti-purple"
+            />
+          </label>
+
+          <label className="flex items-start gap-2.5 rounded-2xl border border-stone/20 bg-off-white p-3.5 text-xs dark:border-dark-border dark:bg-near-black">
+            <input
+              type="checkbox"
+              checked={autoEscalateConsent}
+              onChange={(e) => setAutoEscalateConsent(e.target.checked)}
+              className="mt-0.5 accent-error-red"
+            />
+            <span>
+              <strong className="block text-ink dark:text-off-white">
+                Explicit Auto-Escalation Consent
+              </strong>
+              <span className="text-[11px] text-stone dark:text-dark-text-secondary">
+                If I miss {checkInConfig.maxMissedReminders} consecutive reminders, prepare an
+                emergency alert for my {contacts.length} configured contact(s). Leave unchecked to
+                never escalate automatically.
+              </span>
+            </span>
+          </label>
+
           <button
             type="button"
-            onClick={() =>
-              startSafeCheckIn(
-                selectedInterval,
-                contacts.map((c) => c.id),
-              )
-            }
+            onClick={handleStart}
             className="w-full rounded-xl bg-[#0284C7] py-3.5 text-sm font-bold text-white shadow cursor-pointer"
           >
             Start Safe Check-In
           </button>
+        </div>
+      )}
+
+      {/* Reminder & Escalation History */}
+      {(checkInReminders.length > 0 || checkInEscalations.length > 0) && (
+        <div className="space-y-2.5 rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-stone dark:text-dark-text-secondary">
+              Reminder & Escalation Log
+            </h2>
+            <button
+              type="button"
+              onClick={clearCheckInHistory}
+              className="text-[11px] font-semibold text-error-red hover:underline cursor-pointer"
+            >
+              Clear Log
+            </button>
+          </div>
+          {checkInEscalations.slice(0, 5).map((esc) => (
+            <div
+              key={esc.id}
+              className="rounded-xl border border-error-red/25 bg-error-red/5 p-3 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-error-red uppercase">
+                  Escalation ({esc.status.replace('_', ' ')})
+                </span>
+                <span className="text-[11px] text-stone">
+                  {formatTimestamp(new Date(esc.timestamp))}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-stone dark:text-dark-text-secondary">
+                Reason: {esc.triggerReason.replace(/_/g, ' ')} • Recipients:{' '}
+                {esc.recipientPhones.length}
+              </p>
+            </div>
+          ))}
+          {checkInReminders.slice(0, 5).map((rem) => (
+            <div
+              key={rem.id}
+              className="flex items-center justify-between rounded-xl bg-off-white px-3 py-2 text-[11px] dark:bg-near-black"
+            >
+              <span>
+                {rem.reason.replace(/_/g, ' ')} •{' '}
+                <strong>{rem.response ? rem.response.toUpperCase() : 'PENDING'}</strong>
+              </span>
+              <span className="text-stone">{formatTimestamp(new Date(rem.triggeredAt))}</span>
+            </div>
+          ))}
         </div>
       )}
     </div>

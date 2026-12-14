@@ -31,6 +31,8 @@ export const STORAGE_KEYS = {
   APP_LANGUAGE: 'womensafety_app_language',
   SOS_EVENTS_HISTORY: 'womensafety_sos_events_history',
   SOS_ACTIVATION_GESTURE: 'womensafety_sos_activation_gesture',
+  CHECKIN_SESSION_STATE: 'womensafety_checkin_session_state',
+  CHECKIN_ESCALATION_HISTORY: 'womensafety_checkin_escalation_history',
 } as const;
 
 export const STORAGE_FLAG_ON = 'true';

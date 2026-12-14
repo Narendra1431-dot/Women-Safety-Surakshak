@@ -6,7 +6,17 @@ import {
   INITIAL_UNSAFE_AREAS,
 } from '@/services/data.service';
 import type { CommunityPost, CreatePostInput } from '@/types/community.types';
+import {
+  evaluateStationaryState,
+  INITIAL_STATIONARY_STATE,
+  type StationaryTrackerState,
+} from '@/services/checkin/checkin.engine';
 import type {
+  CheckInEscalationAttempt,
+  CheckInReminderRecord,
+  CheckInSessionConfig,
+  CheckInState,
+  EscalationDeliveryStatus,
   EvidenceRecordingRecord,
   SMSAlertRecord,
   SMSAlertType,
@@ -15,6 +25,7 @@ import type {
 import type {
   IncidentReport,
   IncidentStatus,
+  LocationData,
   UnsafeArea,
   UnsafeAreaCategory,
 } from '@/types/location.types';
@@ -53,10 +64,20 @@ interface SafetyStore {
 
   // Safe Check-In
   checkInActive: boolean;
+  checkInState: CheckInState;
+  checkInSessionId: string | null;
   checkInIntervalMinutes: number;
   nextCheckInAt: number | null;
   checkInMissedCount: number;
   checkInContactIds: string[];
+  checkInConfig: CheckInSessionConfig;
+  checkInReminders: CheckInReminderRecord[];
+  checkInEscalations: CheckInEscalationAttempt[];
+  stationaryState: StationaryTrackerState;
+  lastGpsRejectionReason: string | null;
+  lastEscalationAt: number | null;
+  activeReminderId: string | null;
+  nextRepeatReminderAt: number | null;
 
   // Actions
   logSmsAlert: (
@@ -131,10 +152,33 @@ interface SafetyStore {
   ) => void;
   setCustomSosTemplate: (template: string) => void;
 
-  startSafeCheckIn: (intervalMinutes: number, contactIds: string[]) => void;
+  startSafeCheckIn: (
+    intervalMinutes: number,
+    contactIds: string[],
+    configPatch?: Partial<CheckInSessionConfig>,
+  ) => string;
   completeSafeCheckIn: () => void;
   stopSafeCheckIn: () => void;
   recordMissedCheckIn: () => number;
+  updateCheckInConfig: (patch: Partial<CheckInSessionConfig>) => void;
+  processCheckInLocationFix: (fix: LocationData | null | undefined, nowMs?: number) => {
+    stationaryTriggered: boolean;
+    rejectionReason: string | null;
+  };
+  triggerCheckInReminder: (
+    reason: CheckInReminderRecord['reason'],
+    nowMs?: number,
+  ) => CheckInReminderRecord | null;
+  respondToCheckIn: (response: 'safe' | 'help' | 'cancel', nowMs?: number) => void;
+  setCheckInState: (state: CheckInState) => void;
+  recordCheckInEscalation: (
+    attempt: Omit<CheckInEscalationAttempt, 'id' | 'timestamp'>,
+  ) => CheckInEscalationAttempt;
+  updateCheckInEscalation: (
+    id: string,
+    patch: Partial<Pick<CheckInEscalationAttempt, 'status' | 'error' | 'serverSynced' | 'smsComposerUrl'>>,
+  ) => void;
+  clearCheckInHistory: () => void;
 }
 
 export const useSafetyStore = create<SafetyStore>((set, get) => ({
@@ -169,10 +213,32 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       : null) ?? '',
 
   checkInActive: false,
+  checkInState: 'idle',
+  checkInSessionId: null,
   checkInIntervalMinutes: 30,
   nextCheckInAt: null,
   checkInMissedCount: 0,
   checkInContactIds: [],
+  checkInConfig: {
+    intervalMinutes: 30,
+    stationaryDetectionEnabled: true,
+    stationaryThresholdMs: APP_CONFIG.CHECKIN_STATIONARY_THRESHOLD_MS,
+    reminderRepeatSeconds: APP_CONFIG.CHECKIN_REMINDER_REPEAT_SECONDS,
+    maxMissedReminders: APP_CONFIG.SAFE_CHECKIN_MISSED_COUNT_BEFORE_ALERT,
+    autoEscalateConsent: false,
+    consentAcceptedAt: null,
+    locationSharingEnabled: true,
+  },
+  checkInReminders: [],
+  checkInEscalations: readJson<CheckInEscalationAttempt[]>(
+    STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY,
+    [],
+  ),
+  stationaryState: INITIAL_STATIONARY_STATE,
+  lastGpsRejectionReason: null,
+  lastEscalationAt: null,
+  activeReminderId: null,
+  nextRepeatReminderAt: null,
 
   logSmsAlert: (type, contactsSent, contactsFailed, locationUrl, messagePreview, options) => {
     const record: SMSAlertRecord = {
@@ -437,29 +503,59 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     set({ customSosTemplate });
   },
 
-  startSafeCheckIn: (intervalMinutes, contactIds) => {
+  startSafeCheckIn: (intervalMinutes, contactIds, configPatch) => {
+    const sessionId = `chk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nextConfig: CheckInSessionConfig = {
+      ...get().checkInConfig,
+      ...configPatch,
+      intervalMinutes,
+    };
     set({
       checkInActive: true,
+      checkInState: 'monitoring',
+      checkInSessionId: sessionId,
       checkInIntervalMinutes: intervalMinutes,
       nextCheckInAt: Date.now() + intervalMinutes * 60_000,
       checkInMissedCount: 0,
       checkInContactIds: contactIds,
+      checkInConfig: nextConfig,
+      stationaryState: INITIAL_STATIONARY_STATE,
+      lastGpsRejectionReason: null,
+      activeReminderId: null,
+      nextRepeatReminderAt: null,
     });
+    return sessionId;
   },
 
   completeSafeCheckIn: () => {
     const interval = get().checkInIntervalMinutes;
+    const activeId = get().activeReminderId;
+    const now = Date.now();
     set({
-      nextCheckInAt: Date.now() + interval * 60_000,
+      checkInState: get().checkInActive ? 'monitoring' : 'safe',
+      nextCheckInAt: now + interval * 60_000,
       checkInMissedCount: 0,
+      activeReminderId: null,
+      nextRepeatReminderAt: null,
+      stationaryState: INITIAL_STATIONARY_STATE,
+      checkInReminders: activeId
+        ? get().checkInReminders.map((r) =>
+            r.id === activeId ? { ...r, respondedAt: now, response: 'safe' } : r,
+          )
+        : get().checkInReminders,
     });
   },
 
   stopSafeCheckIn: () => {
     set({
       checkInActive: false,
+      checkInState: 'cancelled',
+      checkInSessionId: null,
       nextCheckInAt: null,
       checkInMissedCount: 0,
+      activeReminderId: null,
+      nextRepeatReminderAt: null,
+      stationaryState: INITIAL_STATIONARY_STATE,
     });
   },
 
@@ -467,5 +563,149 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     const missed = get().checkInMissedCount + 1;
     set({ checkInMissedCount: missed });
     return missed;
+  },
+
+  updateCheckInConfig: (patch) => {
+    set({
+      checkInConfig: {
+        ...get().checkInConfig,
+        ...patch,
+      },
+    });
+  },
+
+  processCheckInLocationFix: (fix, nowMs = Date.now()) => {
+    const state = get();
+    if (!state.checkInActive || !state.checkInConfig.stationaryDetectionEnabled) {
+      return { stationaryTriggered: false, rejectionReason: null };
+    }
+    const { next, validation } = evaluateStationaryState(state.stationaryState, fix, nowMs, {
+      stationaryThresholdMs: state.checkInConfig.stationaryThresholdMs,
+    });
+    const rejectionReason = validation.valid ? null : validation.reason;
+    set({
+      stationaryState: next,
+      lastGpsRejectionReason: rejectionReason,
+    });
+    const stationaryTriggered =
+      next.isStationary && state.checkInState === 'monitoring' && !state.activeReminderId;
+    return { stationaryTriggered, rejectionReason };
+  },
+
+  triggerCheckInReminder: (reason, nowMs = Date.now()) => {
+    const state = get();
+    if (!state.checkInActive) return null;
+    if (
+      state.checkInState === 'escalating' ||
+      state.checkInState === 'escalated' ||
+      state.checkInState === 'cancelled'
+    ) {
+      return null;
+    }
+    // Prevent duplicate reminders within 10s
+    if (
+      state.activeReminderId &&
+      reason !== 'repeat_reminder' &&
+      state.checkInState === 'reminder_pending'
+    ) {
+      return null;
+    }
+    const reminder: CheckInReminderRecord = {
+      id: `rem_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+      triggeredAt: nowMs,
+      reason,
+    };
+    const nextRepeat = nowMs + state.checkInConfig.reminderRepeatSeconds * 1000;
+    const missedCount =
+      reason === 'repeat_reminder' ? state.checkInMissedCount + 1 : state.checkInMissedCount;
+    set({
+      checkInState: 'reminder_pending',
+      activeReminderId: reminder.id,
+      nextRepeatReminderAt: nextRepeat,
+      checkInMissedCount: missedCount,
+      checkInReminders: [reminder, ...state.checkInReminders].slice(0, 50),
+    });
+    return reminder;
+  },
+
+  respondToCheckIn: (response, nowMs = Date.now()) => {
+    const state = get();
+    const activeId = state.activeReminderId;
+    const updatedReminders = activeId
+      ? state.checkInReminders.map((r) =>
+          r.id === activeId ? { ...r, respondedAt: nowMs, response } : r,
+        )
+      : state.checkInReminders;
+
+    if (response === 'safe') {
+      const interval = state.checkInIntervalMinutes;
+      set({
+        checkInState: state.checkInActive ? 'monitoring' : 'safe',
+        nextCheckInAt: nowMs + interval * 60_000,
+        checkInMissedCount: 0,
+        activeReminderId: null,
+        nextRepeatReminderAt: null,
+        stationaryState: INITIAL_STATIONARY_STATE,
+        checkInReminders: updatedReminders,
+      });
+      return;
+    }
+
+    if (response === 'help') {
+      set({
+        checkInState: 'help_requested',
+        activeReminderId: null,
+        nextRepeatReminderAt: null,
+        checkInReminders: updatedReminders,
+      });
+      return;
+    }
+
+    // cancel / not now
+    set({
+      checkInActive: false,
+      checkInState: 'cancelled',
+      checkInSessionId: null,
+      nextCheckInAt: null,
+      checkInMissedCount: 0,
+      activeReminderId: null,
+      nextRepeatReminderAt: null,
+      stationaryState: INITIAL_STATIONARY_STATE,
+      checkInReminders: updatedReminders,
+    });
+  },
+
+  setCheckInState: (checkInState) => set({ checkInState }),
+
+  recordCheckInEscalation: (attempt) => {
+    const created: CheckInEscalationAttempt = {
+      ...attempt,
+      id: `esc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+    };
+    const next = [created, ...get().checkInEscalations].slice(0, 50);
+    writeJson(STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY, next);
+    set({
+      checkInEscalations: next,
+      lastEscalationAt: created.timestamp,
+      checkInState:
+        created.status === 'failed'
+          ? 'failed'
+          : created.status === 'requested' || created.status === 'queued'
+            ? 'escalating'
+            : 'escalated',
+    });
+    return created;
+  },
+
+  updateCheckInEscalation: (id, patch) => {
+    const next = get().checkInEscalations.map((e) => (e.id === id ? { ...e, ...patch } : e));
+    writeJson(STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY, next);
+    set({ checkInEscalations: next });
+  },
+
+  clearCheckInHistory: () => {
+    writeJson(STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY, []);
+    set({ checkInReminders: [], checkInEscalations: [] });
   },
 }));
