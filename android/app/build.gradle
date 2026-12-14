@@ -7,12 +7,19 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 android {
     namespace = "com.surakshak.womensafety"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.surakshak.womensafety"
         minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -22,8 +29,38 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    buildTypes {
+    splits {
+        abi {
+            enable false
+        }
+    }
+    signingConfigs {
+        debug {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
         release {
+            def ksPath = System.getenv("SURAKSHAK_KEYSTORE_PATH") ?: keystoreProperties['storeFile']
+            def ksPass = System.getenv("SURAKSHAK_KEYSTORE_PASS") ?: keystoreProperties['storePassword']
+            def kAlias = System.getenv("SURAKSHAK_KEY_ALIAS") ?: keystoreProperties['keyAlias']
+            def kPass = System.getenv("SURAKSHAK_KEY_PASS") ?: keystoreProperties['keyPassword']
+            if (ksPath != null && ksPass != null && kAlias != null && kPass != null) {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig signingConfigs.release
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
