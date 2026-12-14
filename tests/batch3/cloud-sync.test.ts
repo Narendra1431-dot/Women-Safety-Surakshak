@@ -84,6 +84,17 @@ describe('Bug 10 — Firebase Config, Offline Sync Queue & Backend Auth', () => 
     expect(res.skippedOffline).toBe(true);
     expect(useCloudSyncStore.getState().queue).toHaveLength(1);
   });
+
+  it('blocks Firebase Storage recording upload without authentication and explicit audioRecordingBackup consent', async () => {
+    const noAuth = await cloudSyncService.uploadRecordingWithConsent('rec_1', 'rec_1.webm', 'audio/webm');
+    expect(noAuth.uploaded).toBe(false);
+    expect(noAuth.error).toContain('Sign in required');
+
+    useCloudSyncStore.getState().setAuthUser({ uid: 'uid_1', email: 'a@b.com', displayName: 'A' });
+    const noConsent = await cloudSyncService.uploadRecordingWithConsent('rec_1', 'rec_1.webm', 'audio/webm');
+    expect(noConsent.uploaded).toBe(false);
+    expect(noConsent.error).toContain('consent is disabled');
+  });
 });
 
 describe('Bug 10 — Express Backend Firebase Bearer Token Verification', () => {
