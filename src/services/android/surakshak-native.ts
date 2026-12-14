@@ -70,8 +70,59 @@ export interface SurakshakNativePluginInterface {
   startMotionDetection(): Promise<{ started: boolean; sensorAvailable: boolean }>;
   stopMotionDetection(): Promise<{ stopped: boolean }>;
   updateMotionGpsSpeed(options: { speedMps: number | null }): Promise<{ updated: boolean }>;
-  speakText(options: { text: string; lang: string }): Promise<{ queued: boolean }>;
+  speakText(options: {
+    text: string;
+    lang: string;
+    rate?: number;
+    volume?: number;
+    queueMode?: 'flush' | 'add';
+    utteranceId?: string;
+  }): Promise<{ queued: boolean; initializing?: boolean; fallbackUsed?: boolean; utteranceId?: string }>;
   stopSpeaking(): Promise<{ stopped: boolean }>;
+  checkTtsAvailability(): Promise<{
+    available: boolean;
+    initialized: boolean;
+    languages: { en: boolean; te: boolean; hi: boolean; mr: boolean };
+    voiceCount: number;
+  }>;
+  startAudioRecording(): Promise<{
+    started: boolean;
+    recordingId?: string;
+    filename?: string;
+    localPath?: string;
+    mimeType?: string;
+    error?: string;
+  }>;
+  stopAudioRecording(): Promise<{
+    stopped: boolean;
+    recordingId: string;
+    filename: string;
+    localPath: string;
+    sizeBytes: number;
+    durationMs: number;
+    mimeType: string;
+  }>;
+  playAudioFile(options: { localPath: string; positionMs?: number }): Promise<{
+    playing: boolean;
+    durationMs?: number;
+    error?: string;
+  }>;
+  pauseAudioPlayback(): Promise<{ paused: boolean; positionMs?: number }>;
+  resumeAudioPlayback(): Promise<{ playing: boolean; positionMs?: number }>;
+  seekAudioPlayback(options: { positionMs: number }): Promise<{
+    seeked: boolean;
+    positionMs?: number;
+    durationMs?: number;
+  }>;
+  stopAudioPlayback(): Promise<{ stopped: boolean }>;
+  getAudioPlaybackState(): Promise<{ isPlaying: boolean; positionMs: number; durationMs: number }>;
+  deleteAudioFile(options: { localPath: string }): Promise<{ deleted: boolean; error?: string }>;
+  getStorageInfo(): Promise<{
+    recordingsDir: string;
+    recordingFileCount: number;
+    usableSpaceBytes: number;
+    totalSpaceBytes: number;
+  }>;
   startSpeechRecognition(options: { lang: string }): Promise<{ started: boolean; error?: string }>;
   stopSpeechRecognition(): Promise<{ stopped: boolean }>;
   setSpeakerphoneOn(options: { enabled: boolean }): Promise<{ speaker: boolean }>;
@@ -106,7 +157,18 @@ export interface SurakshakNativePluginInterface {
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onTtsState',
-    listenerFunc: (data: { state: 'speaking' | 'done' | 'error' }) => void,
+    listenerFunc: (data: { state: 'speaking' | 'done' | 'error'; utteranceId?: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onAudioPlaybackState',
+    listenerFunc: (data: {
+      state: 'playing' | 'paused' | 'completed' | 'stopped' | 'error';
+      localPath?: string;
+      positionMs?: number;
+      durationMs?: number;
+      code?: number;
+      extra?: number;
+    }) => void,
   ): Promise<PluginListenerHandle>;
 }
 

@@ -20,4 +20,6 @@ export type AppRoute =
   | 'sms-alert-history'
   | 'language-select'
   | 'calculator'
-  | 'radar';
+  | 'radar'
+  | 'diagnostics'
+  | 'cloud-sync';

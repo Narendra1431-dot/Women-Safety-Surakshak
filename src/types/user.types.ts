@@ -1,6 +1,6 @@
 import type { Timestamp } from '@/types/common.types';
 
-export type Language = 'en' | 'hi' | 'mr';
+export type Language = 'en' | 'hi' | 'mr' | 'te';
 
 export interface User {
   userId: string;

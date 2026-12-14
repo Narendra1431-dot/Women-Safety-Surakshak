@@ -2,6 +2,8 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 
@@ -441,7 +443,71 @@ interface StoredCheckinEscalation extends z.infer<typeof checkinEscalationSchema
   receivedAt: number;
 }
 
-export function createApiRouter(): express.Router {
+export interface TokenVerifier {
+  verifyIdToken: (token: string) => Promise<{ uid: string }>;
+}
+
+function getFirebaseTokenVerifier(customVerifier?: TokenVerifier): TokenVerifier | null {
+  if (customVerifier) return customVerifier;
+  const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  if (!projectId && getAdminApps().length === 0) {
+    return null;
+  }
+  try {
+    const app = getAdminApps().length > 0 ? getAdminApps()[0] : initializeAdminApp({ projectId });
+    const auth = getAdminAuth(app);
+    return {
+      verifyIdToken: async (token: string) => {
+        const decoded = await auth.verifyIdToken(token);
+        return { uid: decoded.uid };
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAuthenticatedUserId(
+  req: Request,
+  res: Response,
+  verifier?: TokenVerifier,
+): Promise<string | null> {
+  const authHeader = String(req.header('authorization') ?? '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const tokenVerifier = getFirebaseTokenVerifier(verifier);
+    if (!token || !tokenVerifier) {
+      res.status(401).json({ error: 'Firebase token verification unavailable or token missing.' });
+      return null;
+    }
+    try {
+      const decoded = await tokenVerifier.verifyIdToken(token);
+      if (!decoded?.uid) {
+        res.status(401).json({ error: 'Invalid Firebase ID token.' });
+        return null;
+      }
+      return decoded.uid;
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      return null;
+    }
+  }
+
+  // Never trust unverified x-user-id in production
+  if (process.env.NODE_ENV === 'production') {
+    res.status(401).json({ error: 'Authorization Bearer token is required.' });
+    return null;
+  }
+
+  const devUserId = String(req.header('x-user-id') ?? '').trim();
+  if (!devUserId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return null;
+  }
+  return devUserId;
+}
+
+export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): express.Router {
   const router = express.Router();
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
   const sosEventsStore: StoredSosEvent[] = [];
@@ -479,22 +545,16 @@ export function createApiRouter(): express.Router {
     });
   });
 
-  router.get('/sos/events', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.get('/sos/events', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const items = sosEventsStore.filter((e) => e.userId === userId).slice(0, 50);
     res.json({ events: items });
   });
 
-  router.post('/sos/events', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.post('/sos/events', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const parsed = sosEventSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid SOS event payload.', issues: parsed.error.issues });
@@ -514,24 +574,18 @@ export function createApiRouter(): express.Router {
     res.status(201).json({ event: stored, deduplicated: false });
   });
 
-  router.get('/incidents', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.get('/incidents', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const items = Array.from(incidentsStore.values())
       .filter((inc) => inc.reportedBy === userId)
       .sort((a, b) => b.createdAt - a.createdAt);
     res.json({ incidents: items });
   });
 
-  router.post('/incidents', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.post('/incidents', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const parsed = incidentCreateSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid incident payload.', issues: parsed.error.issues });
@@ -550,12 +604,9 @@ export function createApiRouter(): express.Router {
     res.status(201).json({ incident: stored });
   });
 
-  router.patch('/incidents/:id', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.patch('/incidents/:id', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const existing = incidentsStore.get(req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'Incident not found.' });
@@ -579,12 +630,9 @@ export function createApiRouter(): express.Router {
     res.json({ incident: updated });
   });
 
-  router.delete('/incidents/:id', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.delete('/incidents/:id', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const existing = incidentsStore.get(req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'Incident not found.' });
@@ -599,24 +647,18 @@ export function createApiRouter(): express.Router {
   });
 
   // Safe Check-In sessions & escalations (in-memory; x-user-id is temporary until Firebase Auth in Phase 9)
-  router.get('/checkin/sessions', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.get('/checkin/sessions', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const sessions = Array.from(checkinSessionsStore.values())
       .filter((s) => s.userId === userId)
       .sort((a, b) => b.startedAt - a.startedAt);
     res.json({ sessions });
   });
 
-  router.post('/checkin/sessions', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.post('/checkin/sessions', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const parsed = checkinSessionSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid check-in session payload.', issues: parsed.error.issues });
@@ -632,12 +674,9 @@ export function createApiRouter(): express.Router {
     res.status(201).json({ session: stored });
   });
 
-  router.patch('/checkin/sessions/:id', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.patch('/checkin/sessions/:id', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const existing = checkinSessionsStore.get(req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'Check-in session not found.' });
@@ -661,22 +700,16 @@ export function createApiRouter(): express.Router {
     res.json({ session: updated });
   });
 
-  router.get('/checkin/escalations', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.get('/checkin/escalations', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const escalations = checkinEscalationsStore.filter((e) => e.userId === userId).slice(0, 50);
     res.json({ escalations });
   });
 
-  router.post('/checkin/escalations', (req: Request, res: Response) => {
-    const userId = String(req.header('x-user-id') ?? '').trim();
-    if (!userId) {
-      res.status(401).json({ error: 'x-user-id header is required.' });
-      return;
-    }
+  router.post('/checkin/escalations', async (req: Request, res: Response) => {
+    const userId = await resolveAuthenticatedUserId(req, res, options?.tokenVerifier);
+    if (!userId) return;
     const parsed = checkinEscalationSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid escalation payload.', issues: parsed.error.issues });

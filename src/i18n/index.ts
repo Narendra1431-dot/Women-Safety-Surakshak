@@ -4,12 +4,13 @@ import { STORAGE_KEYS } from '@/constants/storage';
 import en from '@/i18n/locales/en.json';
 import hi from '@/i18n/locales/hi.json';
 import mr from '@/i18n/locales/mr.json';
+import te from '@/i18n/locales/te.json';
 import type { Language } from '@/types/user.types';
 
 function getSavedLanguage(): Language {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.APP_LANGUAGE);
-    if (saved === 'en' || saved === 'hi' || saved === 'mr') {
+    if (saved === 'en' || saved === 'hi' || saved === 'mr' || saved === 'te') {
       return saved;
     }
   } catch {
@@ -23,6 +24,7 @@ void i18n.use(initReactI18next).init({
     en: { translation: en },
     hi: { translation: hi },
     mr: { translation: mr },
+    te: { translation: te },
   },
   lng: getSavedLanguage(),
   fallbackLng: 'en',

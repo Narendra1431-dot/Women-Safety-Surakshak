@@ -10,13 +10,15 @@ import { AutomationPopupStack } from '@/components/features/notifications/Automa
 import { SOSCountdownOverlay } from '@/components/features/sos/SOSCountdownOverlay';
 import { CalculatorDisguiseScreen } from '@/components/screens/CalculatorDisguiseScreen';
 import { CommunityScreen, InfoHubScreen } from '@/components/screens/CommunityAndInfoScreens';
+import { CloudSyncScreen } from '@/components/screens/CloudSyncScreen';
+import { DiagnosticsScreen } from '@/components/screens/DiagnosticsScreen';
 import { HomeScreen } from '@/components/screens/HomeScreen';
 import { MapScreen } from '@/components/screens/MapScreen';
 import {
   AuthModal,
   ProfileScreen,
-  SettingsScreen,
 } from '@/components/screens/ProfileAndSettingsScreens';
+import { SafetySettingsScreen } from '@/components/screens/SafetySettingsScreen';
 import { RadarScreen } from '@/components/screens/RadarScreen';
 import {
   EmergencyContactsScreen,
@@ -39,18 +41,22 @@ import {
   shouldTriggerAutoEscalation,
 } from '@/services/checkin/checkin.engine';
 import { requestFreshLocation, watchLiveLocation } from '@/services/location.service';
+import { cloudSyncService } from '@/services/cloud/cloud-sync.service';
 import { startWalkingMonitor } from '@/services/motion/walking.detector';
+import { voiceNotificationService } from '@/services/notifications/voice-notification.service';
 import { sirenService } from '@/services/siren.service';
+import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAutomationStore } from '@/stores/automation.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
+import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 import { useSOSStore } from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
 import type { Language, User as WomenSafetyUser } from '@/types/user.types';
 import { getLocationUrl } from '@/utils/location.utils';
-import { validateEmergencyDialTarget } from '@/utils/phone.utils';
+import { maskPhone, validateEmergencyDialTarget } from '@/utils/phone.utils';
 import { buildSOSMessage, buildSmsComposerUrl, openSmsComposer } from '@/utils/sms.utils';
 
 export default function App(): React.JSX.Element {
@@ -163,6 +169,7 @@ export default function App(): React.JSX.Element {
     }
 
     setGpsStatus('acquiring');
+    cloudSyncService.init();
     let active = true;
     void requestFreshLocation().then((result) => {
       if (!active) return;
@@ -177,6 +184,7 @@ export default function App(): React.JSX.Element {
       active = false;
       sirenService.stopSiren();
       sirenService.stopRingtone();
+      void voiceNotificationService.dispose();
       if (tapResetTimerRef.current !== null) window.clearTimeout(tapResetTimerRef.current);
       if (fakeCallTimeoutRef.current !== null) window.clearTimeout(fakeCallTimeoutRef.current);
     };
@@ -232,6 +240,31 @@ export default function App(): React.JSX.Element {
         smsComposerUrl,
         error: phones.length === 0 ? 'No emergency contacts configured' : undefined,
         serverSynced: false,
+      });
+
+      // Bug 10: unified alert history — stationary/missed check-in escalation + SMS handoff record
+      useAlertHistoryStore.getState().logAlert({
+        type: triggerReason === 'missed_checkin_auto_escalation' ? 'stationary_alert' : 'sms_handoff',
+        title:
+          triggerReason === 'missed_checkin_auto_escalation'
+            ? 'Stationary Alert Escalated'
+            : 'Help Requested from Check-In',
+        description:
+          status === 'failed'
+            ? 'Escalation failed: no emergency contacts configured.'
+            : `SMS composer ${status === 'handoff_opened' ? 'opened' : 'prepared'} for ${phones.length} contact(s). Delivery is not confirmed by the app.`,
+        relatedId: attempt.sessionId,
+        location: currentLocation
+          ? { latitude: currentLocation.latitude, longitude: currentLocation.longitude }
+          : null,
+        deliveryStatus:
+          status === 'failed' ? 'failed' : status === 'handoff_opened' ? 'handoff_started' : 'pending',
+        contactsSummary:
+          personal.length > 0
+            ? personal.map((c) => `${c.name} (${maskPhone(c.phone)})`).join(', ')
+            : null,
+        dedupeKey: `checkin_escalation_${attempt.id}`,
+        language: (i18n.language as Language) || 'en',
       });
 
       const userId = womenSafetyUser?.userId ?? 'guest_user';
@@ -357,6 +390,19 @@ export default function App(): React.JSX.Element {
         primaryActionLabel: 'View Details',
         secondaryActionLabel: 'Dismiss',
         payload: { areaId: match.area.id },
+      });
+      // Bug 10: unified alert history — unsafe-zone proximity
+      useAlertHistoryStore.getState().logAlert({
+        type: 'unsafe_zone_proximity',
+        title: match.isVerified ? 'Verified Unsafe Zone Nearby' : 'Unverified Safety Report Nearby',
+        description: `${match.area.title} — ${match.distanceMeters} m away.`,
+        relatedId: match.area.id,
+        location: {
+          latitude: currentLocation.latitude,
+          longitude: currentLocation.longitude,
+        },
+        deliveryStatus: 'pending',
+        dedupeKey: `unsafe_hist_${match.area.id}_${Math.floor(Date.now() / UNSAFE_REENTRY_COOLDOWN_MS)}`,
       });
     }
   }, [
@@ -488,22 +534,48 @@ export default function App(): React.JSX.Element {
     const sosState = useSOSStore.getState();
     if (sosState.isSending) return;
     setSosSending(true);
+    const incidentId = sosState.machine.incidentId ?? `SRK-SOS-${Date.now()}`;
+
+    voiceNotificationService.announceEvent('sos_activated', {
+      dedupeKey: `sos_activated_${sosState.machine.incidentId ?? Math.floor(Date.now() / 15_000)}`,
+      category: 'emergency',
+      priority: 'critical',
+    });
 
     const locUrl = currentLocation
       ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
       : 'GPS location unavailable (enable Location permission)';
     const personal = contacts.filter((c) => !c.isPredefined);
     const primaryContact = personal.find((c) => c.isPrimary) ?? personal[0];
-    const dialTarget = primaryContact?.phone || APP_CONFIG.CONFIGURED_SOS_CALL_NUMBER;
+    const safetySettings = useSafetySettingsStore.getState();
+    const dialTarget =
+      primaryContact?.phone ||
+      safetySettings.configuredEmergencyNumber ||
+      APP_CONFIG.CONFIGURED_SOS_CALL_NUMBER;
     const targetValidation = validateEmergencyDialTarget(dialTarget);
-    // Require explicit confirmation before launching ACTION_DIAL for non-standard configured numbers (e.g. 11-digit 90596612006)
-    const requiresExplicitConfirm = targetValidation.formatCategory === 'non_standard_configured';
+    // Require explicit confirmation before launching ACTION_DIAL for non-standard configured numbers (e.g. 11-digit 90596612006) unless already verified by user in Safety Settings
+    const requiresExplicitConfirm =
+      targetValidation.formatCategory === 'non_standard_configured' &&
+      !safetySettings.emergencyNumberVerifiedByUser;
     const dialerResult = requiresExplicitConfirm
       ? null
       : await executeDialerHandoffOnce(dialTarget);
     const dialerStatus = requiresExplicitConfirm
       ? ('confirmation_required' as const)
       : dialerResult?.status;
+    if (dialerResult?.opened) {
+      voiceNotificationService.announceEvent('sos_dialer_handoff', {
+        dedupeKey: `sos_dialer_${incidentId}`,
+        category: 'emergency',
+        priority: 'high',
+      });
+    } else if (personal.length === 0 && !requiresExplicitConfirm) {
+      voiceNotificationService.announceEvent('sos_failed', {
+        dedupeKey: `sos_failed_${incidentId}`,
+        category: 'emergency',
+        priority: 'critical',
+      });
+    }
     const msg = buildSOSMessage(
       womenSafetyUser?.name || 'SURAKSHAK User',
       locUrl,
@@ -513,7 +585,6 @@ export default function App(): React.JSX.Element {
     );
 
     const triggerMethod = sosState.triggerMethod ?? 'button';
-    const incidentId = sosState.machine.incidentId ?? `SRK-SOS-${Date.now()}`;
     let smsRecordId: string | undefined;
     let smsStatus: 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
     let smsComposerUrl: string | undefined;
@@ -578,6 +649,33 @@ export default function App(): React.JSX.Element {
       serverSynced: false,
     });
 
+    // Bug 10: unified alert history — SOS event with accurate handoff status
+    useAlertHistoryStore.getState().logAlert({
+      type: 'sos_triggered',
+      title: 'SOS Triggered',
+      description:
+        smsStatus === 'failed'
+          ? 'SOS dispatch failed: no personal SMS contacts configured.'
+          : `SOS dispatched to ${personal.length} contact(s). SMS composer ${smsStatus === 'handoff_opened' ? 'opened' : 'prepared (no confirmation of delivery)'}.`,
+      relatedId: incidentId,
+      location: currentLocation
+        ? {
+            latitude: currentLocation.latitude,
+            longitude: currentLocation.longitude,
+            locationUrl: locUrl,
+          }
+        : null,
+      // Composer handoff is NOT proof of delivery — never report 'confirmed' here.
+      deliveryStatus:
+        smsStatus === 'failed' ? 'failed' : smsStatus === 'handoff_opened' ? 'handoff_started' : 'pending',
+      contactsSummary:
+        personal.length > 0
+          ? personal.map((c) => `${c.name} (${maskPhone(c.phone)})`).join(', ')
+          : null,
+      dedupeKey: `sos_event_${incidentId}`,
+      language: (i18n.language as Language) || 'en',
+    });
+
     const userId = womenSafetyUser?.userId ?? 'guest_user';
     if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void fetch('/api/sos/events', {
@@ -632,6 +730,18 @@ export default function App(): React.JSX.Element {
       recipientCount: 0,
       smsStatus: 'unknown',
       serverSynced: false,
+    });
+    useAlertHistoryStore.getState().logAlert({
+      type: 'sos_cancelled',
+      title: 'SOS Cancelled',
+      description: 'The SOS countdown was cancelled before dispatch.',
+      relatedId: useSOSStore.getState().machine.incidentId ?? null,
+      location: currentLocation
+        ? { latitude: currentLocation.latitude, longitude: currentLocation.longitude, locationUrl: locUrl }
+        : null,
+      deliveryStatus: 'pending',
+      dedupeKey: null,
+      language: 'en',
     });
     resetSos();
   }, [addSosEvent, currentLocation, gpsStatus, resetSos]);
@@ -783,7 +893,7 @@ export default function App(): React.JSX.Element {
         {route === 'live-location' && <LiveLocationScreen onBack={goBack} />}
         {route === 'safe-journey' && <SafeJourneyScreen onBack={goBack} />}
         {route === 'safe-checkin' && <SafeCheckinScreen onBack={goBack} />}
-        {route === 'silent-recording' && (
+        {(route === 'silent-recording' || route === 'my-recordings') && (
           <SilentRecordingScreen onBack={goBack} />
         )}
         {route === 'incident-report' && <IncidentReportScreen onBack={goBack} />}
@@ -791,11 +901,14 @@ export default function App(): React.JSX.Element {
           <SmsAlertHistoryScreen onBack={goBack} />
         )}
         {route === 'settings' && (
-          <SettingsScreen
+          <SafetySettingsScreen
             onBack={goBack}
+            onNavigate={navigateTo}
             onOpenDisguise={() => navigateTo('calculator')}
           />
         )}
+        {route === 'diagnostics' && <DiagnosticsScreen onBack={goBack} />}
+        {route === 'cloud-sync' && <CloudSyncScreen onBack={goBack} />}
       </main>
 
       {/* Bottom Tab Navigation (hidden when full-screen Radar is active; preserves 5 tabs) */}
@@ -839,6 +952,11 @@ export default function App(): React.JSX.Element {
           } else if (notif.type === 'five_min_stop_alert') {
             if (actionKind === 'primary') {
               respondToCheckIn('safe');
+              voiceNotificationService.announceEvent('journey_user_safe', {
+                dedupeKey: `checkin_safe_${Math.floor(Date.now() / 15_000)}`,
+                category: 'safeJourney',
+                priority: 'normal',
+              });
             } else {
               respondToCheckIn('help');
               triggerCheckInEscalation('help_requested');
@@ -850,7 +968,14 @@ export default function App(): React.JSX.Element {
       <SOSCountdownOverlay onCancel={handleCancelSos} onSendNow={dispatchSOS} />
 
       <CheckInReminderModal
-        onSafe={() => respondToCheckIn('safe')}
+        onSafe={() => {
+          respondToCheckIn('safe');
+          voiceNotificationService.announceEvent('journey_user_safe', {
+            dedupeKey: `checkin_safe_${Math.floor(Date.now() / 15_000)}`,
+            category: 'safeJourney',
+            priority: 'normal',
+          });
+        }}
         onHelp={() => {
           respondToCheckIn('help');
           triggerCheckInEscalation('help_requested');

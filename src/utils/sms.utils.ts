@@ -54,6 +54,8 @@ const SOS_TEMPLATES: Record<Language, (input: SOSTemplateInput) => string> = {
     `${name} की ओर से आपातकालीन SOS!\nस्थान: ${locationUrl}\nसमय: ${time}\nकृपया मदद करें या 112 पर कॉल करें।\n— Women Safety`,
   mr: ({ name, locationUrl, time }) =>
     `${name} कडून आणीबाणी SOS!\nस्थान: ${locationUrl}\nवेळ: ${time}\nकृपया मदत करा किंवा 112 वर कॉल करा.\n— Women Safety`,
+  te: ({ name, locationUrl, time }) =>
+    `${name} నుండి అత్యవసర SOS!\nస్థానం: ${locationUrl}\nసమయం: ${time}\nదయచేసి సహాయం చేయండి లేదా 112కు కాల్ చేయండి.\n— Women Safety`,
 };
 
 const LOW_BATTERY_TEMPLATES: Record<Language, (input: LowBatteryTemplateInput) => string> = {
@@ -63,6 +65,8 @@ const LOW_BATTERY_TEMPLATES: Record<Language, (input: LowBatteryTemplateInput) =
     `${name} के फ़ोन की बैटरी बहुत कम है (<20%)।\nअंतिम ज्ञात स्थान: ${locationUrl}\n— Women Safety`,
   mr: ({ name, locationUrl }) =>
     `${name} यांच्या फोनची बॅटरी अत्यंत कमी आहे (<20%).\nशेवटचे स्थान: ${locationUrl}\n— Women Safety`,
+  te: ({ name, locationUrl }) =>
+    `${name} ఫోన్ బ్యాటరీ చాలా తక్కువగా ఉంది (<20%).\nచివరి స్థానం: ${locationUrl}\n— Women Safety`,
 };
 
 const SAFE_JOURNEY_TEMPLATES: Record<Language, (input: SafeJourneyTemplateInput) => string> = {
@@ -80,6 +84,11 @@ const SAFE_JOURNEY_TEMPLATES: Record<Language, (input: SafeJourneyTemplateInput)
     `${name} आपल्या ${destination} च्या प्रवासासाठी (अपेक्षित वेळ ${etaTime}) सुरक्षित पोहोचल्या नाहीत.\n` +
     `शेवटचे स्थान: ${locationUrl}\n` +
     `कृपया त्यांच्याशी तातडीने संपर्क साधा.\n` +
+    `— Women Safety`,
+  te: ({ name, destination, etaTime, locationUrl }) =>
+    `${name} ${destination} ప్రయాణానికి (అంచనా సమయం ${etaTime}) సురక్షితంగా చేరుకోలేదు.\n` +
+    `చివరి స్థానం: ${locationUrl}\n` +
+    `దయచేసి వెంటనే సంప్రదించండి.\n` +
     `— Women Safety`,
 };
 
@@ -100,6 +109,11 @@ const SAFE_JOURNEY_START_TEMPLATES: Record<Language, (input: SafeJourneyTemplate
       `अपेक्षित पोहोचण्याची वेळ: ${etaTime}.\n` +
       `सध्याचे स्थान: ${locationUrl}\n` +
       `— Women Safety`,
+    te: ({ name, destination, etaTime, locationUrl }) =>
+      `${name} ${destination} కు సేఫ్ జర్నీ ప్రారంభించారు.\n` +
+      `అంచనా చేరే సమయం: ${etaTime}.\n` +
+      `ప్రస్తుత స్థానం: ${locationUrl}\n` +
+      `— Women Safety`,
   };
 
 const SAFE_JOURNEY_ETA_EXTENDED_TEMPLATES: Record<
@@ -118,6 +132,10 @@ const SAFE_JOURNEY_ETA_EXTENDED_TEMPLATES: Record<
     `${name} ने ${destination} च्या प्रवासासाठी पोहोचण्याची वेळ वाढवली आहे.\n` +
     `नवीन पोहोचण्याची वेळ: ${newEtaTime}.\n` +
     `— Women Safety`,
+  te: ({ name, destination, newEtaTime }) =>
+    `${name} ${destination} సేఫ్ జర్నీ అంచనా సమయాన్ని పొడిగించారు.\n` +
+    `కొత్త చేరే సమయం: ${newEtaTime}.\n` +
+    `— Women Safety`,
 };
 
 const SAFE_JOURNEY_ARRIVED_TEMPLATES: Record<
@@ -130,6 +148,8 @@ const SAFE_JOURNEY_ARRIVED_TEMPLATES: Record<
     `Women Safety: ${name} ${destination} पर सुरक्षित पहुँच चुकी हैं। सेफ जर्नी ट्रैकिंग पूरी हुई।`,
   mr: ({ name, destination }) =>
     `Women Safety: ${name} ${destination} येथे सुरक्षित पोहोचल्या आहेत. सेफ जर्नी ट्रॅकिंग पूर्ण झाले.`,
+  te: ({ name, destination }) =>
+    `Women Safety: ${name} ${destination} కు సురక్షితంగా చేరుకున్నారు. సేఫ్ జर्నీ ట్రాకింగ్ పూర్తయింది.`,
 };
 
 const SAFE_JOURNEY_CANCELLED_TEMPLATES: Record<
@@ -140,6 +160,8 @@ const SAFE_JOURNEY_CANCELLED_TEMPLATES: Record<
   hi: ({ name, destination }) => `Women Safety: ${name} ने ${destination} की सेफ जर्नी समाप्त कर दी है।`,
   mr: ({ name, destination }) =>
     `Women Safety: ${name} ने ${destination} चा सेफ जर्नी प्रवास समाप्त केला आहे.`,
+  te: ({ name, destination }) =>
+    `Women Safety: ${name} ${destination} సేఫ్ జర్నీని ముగించారు.`,
 };
 
 const LIVE_LOCATION_TEMPLATES: Record<Language, (input: LiveLocationTemplateInput) => string> = {
@@ -154,6 +176,10 @@ const LIVE_LOCATION_TEMPLATES: Record<Language, (input: LiveLocationTemplateInpu
   mr: ({ name, locationUrl, untilTime }) =>
     `${name} ${untilTime} पर्यंत तुमच्यासोबत त्यांचे स्थान शेअर करत आहेत.\n` +
     `स्थान: ${locationUrl}\n` +
+    `— Women Safety`,
+  te: ({ name, locationUrl, untilTime }) =>
+    `${name} ${untilTime} వరకు మీతో తమ స్థానాన్ని పంచుకుంటున్నారు.\n` +
+    `స్థానం: ${locationUrl}\n` +
     `— Women Safety`,
 };
 
@@ -172,6 +198,11 @@ const CHECKIN_MISSED_TEMPLATES: Record<Language, (input: CheckInMissedTemplateIn
     `${name} ने सुरक्षित चेक-इन केले नाही आणि त्यांच्याशी संपर्क होऊ शकला नाही।\n` +
     `शेवटचे स्थान: ${locationUrl}\n` +
     `कृपया त्यांच्याशी तातडीने संपर्क साधा।\n` +
+    `— Women Safety`,
+  te: ({ name, locationUrl }) =>
+    `${name} సేఫ్ చెక్-ఇన్ చేయలేదు మరియు సంప్రదించలేకపోయాము.\n` +
+    `చివరి స్థానం: ${locationUrl}\n` +
+    `దయచేసి వెంటనే సంప్రదించండి.\n` +
     `— Women Safety`,
 };
 

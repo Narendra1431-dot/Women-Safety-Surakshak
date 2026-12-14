@@ -103,8 +103,12 @@ interface SafetyStore {
   ) => void;
   clearSmsHistory: () => void;
 
-  addRecording: (rec: Omit<EvidenceRecordingRecord, 'id' | 'createdAt'>) => EvidenceRecordingRecord;
-  deleteRecording: (id: string) => void;
+  addRecording: (
+    rec: Omit<EvidenceRecordingRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: number },
+  ) => EvidenceRecordingRecord;
+  updateRecordingMetadata: (id: string, patch: Partial<EvidenceRecordingRecord>) => void;
+  toggleRecordingProtection: (id: string) => void;
+  deleteRecording: (id: string, force?: boolean) => { deleted: boolean; reason?: string };
 
   createCommunityPost: (
     authorId: string,
@@ -290,19 +294,61 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   addRecording: (rec) => {
     const item: EvidenceRecordingRecord = {
       ...rec,
-      id: `rec_${Date.now()}`,
-      createdAt: Date.now(),
+      id: rec.id ?? `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: rec.createdAt ?? Date.now(),
+      uploadStatus: rec.uploadStatus ?? 'local_only',
+      protectionStatus: rec.protectionStatus ?? 'standard',
+      consentStatus: rec.consentStatus ?? 'granted',
     };
     const next = [item, ...get().recordings].slice(0, EVIDENCE_RECORDING_HISTORY_LIMIT);
-    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, next);
+    const persistable = next.map((r) =>
+      r.audioUrl?.startsWith('blob:') ? { ...r, audioUrl: undefined } : r,
+    );
+    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, persistable);
     set({ recordings: next });
     return item;
   },
 
-  deleteRecording: (id) => {
-    const next = get().recordings.filter((r) => r.id !== id);
-    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, next);
+  updateRecordingMetadata: (id, patch) => {
+    const next = get().recordings.map((r) => (r.id === id ? { ...r, ...patch } : r));
+    const persistable = next.map((r) =>
+      r.audioUrl?.startsWith('blob:') ? { ...r, audioUrl: undefined } : r,
+    );
+    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, persistable);
     set({ recordings: next });
+  },
+
+  toggleRecordingProtection: (id) => {
+    const next = get().recordings.map((r) =>
+      r.id === id
+        ? {
+            ...r,
+            protectionStatus: (r.protectionStatus === 'protected_evidence'
+              ? 'standard'
+              : 'protected_evidence') as EvidenceRecordingRecord['protectionStatus'],
+          }
+        : r,
+    );
+    const persistable = next.map((r) =>
+      r.audioUrl?.startsWith('blob:') ? { ...r, audioUrl: undefined } : r,
+    );
+    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, persistable);
+    set({ recordings: next });
+  },
+
+  deleteRecording: (id, force = false) => {
+    const target = get().recordings.find((r) => r.id === id);
+    if (!target) return { deleted: false, reason: 'not_found' };
+    if (target.protectionStatus === 'protected_evidence' && !force) {
+      return { deleted: false, reason: 'protected_evidence' };
+    }
+    const next = get().recordings.filter((r) => r.id !== id);
+    const persistable = next.map((r) =>
+      r.audioUrl?.startsWith('blob:') ? { ...r, audioUrl: undefined } : r,
+    );
+    writeJson(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, persistable);
+    set({ recordings: next });
+    return { deleted: true };
   },
 
   createCommunityPost: (authorId, authorName, input) => {

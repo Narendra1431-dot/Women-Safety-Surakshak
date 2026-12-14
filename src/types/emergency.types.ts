@@ -70,14 +70,29 @@ export interface EmergencyContactFormValues {
   relationship: string;
 }
 
+export type RecordingUploadStatus =
+  | 'local_only'
+  | 'pending_consent'
+  | 'uploading'
+  | 'uploaded'
+  | 'failed'
+  | 'cancelled';
+
 export interface EvidenceRecordingRecord {
   id: string;
+  filename?: string;
   createdAt: number;
   durationSeconds: number;
   sizeBytes: number;
   mimeType: string;
   note: string;
   audioUrl?: string;
+  localPath?: string;
+  storageBackend?: 'android_private' | 'indexeddb' | 'memory';
+  uploadStatus?: RecordingUploadStatus;
+  protectionStatus?: 'standard' | 'protected_evidence';
+  consentStatus?: 'granted' | 'not_granted';
+  cloudPath?: string;
   locationUrl?: string;
 }
 

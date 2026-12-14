@@ -2,17 +2,26 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Edit3,
   Eye,
   FileWarning,
+  Lock,
   Mic,
+  Pause,
   PhoneCall,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Search,
+  ShieldAlert,
   Square,
   Star,
   Trash2,
+  Unlock,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -21,8 +30,15 @@ import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES } from '@/constants/config';
 import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
 import { UNSAFE_AREA_CATEGORIES, UNSAFE_CATEGORY_LABEL_KEY } from '@/constants/map';
+import { STORAGE_KEYS } from '@/constants/storage';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { getActiveCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
+import {
+  recordingService,
+  saveAudioBlob,
+  type PlaybackStateSnapshot,
+} from '@/services/recording/recording.service';
+import { useAlertHistoryStore, filterAlertEvents } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -33,6 +49,7 @@ import type {
   IncidentStatus,
   UnsafeAreaCategory,
 } from '@/types/location.types';
+import type { UnifiedAlertEvent } from '@/types/alert-history.types';
 import { formatDuration, formatSecondsAsClock, formatTimestamp } from '@/utils/date.utils';
 import { getLocationUrl } from '@/utils/location.utils';
 import { formatIndianPhone, maskPhone, placeCall, validateIndianPhone } from '@/utils/phone.utils';
@@ -759,87 +776,215 @@ export function SilentRecordingScreen({ onBack }: ScreenProps): React.JSX.Elemen
   const currentLocation = useLocationStore((s) => s.currentLocation);
   const recordings = useSafetyStore((s) => s.recordings);
   const addRecording = useSafetyStore((s) => s.addRecording);
-  const deleteRecording = useSafetyStore((s) => s.deleteRecording);
+  const toggleRecordingProtection = useSafetyStore((s) => s.toggleRecordingProtection);
+  const updateRecordingMetadata = useSafetyStore((s) => s.updateRecordingMetadata);
 
   const [isRecording, setIsRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [note, setNote] = useState('');
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [permState, setPermState] = useState<'unknown' | 'granted' | 'denied' | 'unavailable'>('unknown');
+  const [consentAccepted, setConsentAccepted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.RECORDING_CONSENT_ACCEPTED) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showConsentModal, setShowConsentModal] = useState(false);
+  const [playback, setPlayback] = useState<PlaybackStateSnapshot>(() => recordingService.getState());
+  const [backupTargetId, setBackupTargetId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [protectionBlockedMsg, setProtectionBlockedMsg] = useState<string | null>(null);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const secondsRef = useRef(0);
+  const isRecordingRef = useRef(false);
 
   useEffect(() => {
+    const unsub = recordingService.subscribe(setPlayback);
+    void recordingService.checkMicrophonePermission().then((st) => {
+      if (st === 'granted' || st === 'denied' || st === 'unavailable') {
+        setPermState(st);
+      }
+    });
     return () => {
+      unsub();
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
+      void recordingService.handleScreenLeave();
     };
   }, []);
 
-  const startRecording = async (): Promise<void> => {
+  const acceptConsent = (): void => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.RECORDING_CONSENT_ACCEPTED, 'true');
+    } catch {
+      // ignore
+    }
+    setConsentAccepted(true);
+    setShowConsentModal(false);
+    void beginRecording();
+  };
+
+  const handleStartClick = (): void => {
+    setRecordingError(null);
+    if (!consentAccepted) {
+      setShowConsentModal(true);
+      return;
+    }
+    void beginRecording();
+  };
+
+  const beginRecording = async (): Promise<void> => {
+    setRecordingError(null);
+    const hasPerm = await recordingService.requestMicrophonePermission();
+    if (!hasPerm) {
+      setPermState('denied');
+      setRecordingError(
+        'Microphone permission denied. Recording cannot start without your explicit microphone permission.',
+      );
+      return;
+    }
+    setPermState('granted');
+    await recordingService.stop();
+
     secondsRef.current = 0;
     setSeconds(0);
-    setIsRecording(true);
     chunksRef.current = [];
 
-    timerRef.current = window.setInterval(() => {
-      secondsRef.current += 1;
-      setSeconds(secondsRef.current);
-    }, 1000);
+    if (isAndroidNativeApp()) {
+      const started = await SurakshakNative.startAudioRecording();
+      if (!started.started) {
+        setRecordingError(started.error ?? 'Unable to start native audio recording.');
+        return;
+      }
+      setIsRecording(true);
+      isRecordingRef.current = true;
+      recordingService.notifyRecordingStarted();
+      timerRef.current = window.setInterval(() => {
+        secondsRef.current += 1;
+        setSeconds(secondsRef.current);
+      }, 1000);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setPermState('unavailable');
+      setRecordingError('Audio recording is not supported on this browser/device.');
+      return;
+    }
 
     try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
-        recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) chunksRef.current.push(ev.data);
-        };
-        recorder.onstop = () => {
-          stream.getTracks().forEach((track) => track.stop());
-          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-          const audioUrl = URL.createObjectURL(blob);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const recId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const ext = (blob.type || 'audio/webm').includes('mp4') ? 'm4a' : 'webm';
+        const audioUrl = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : undefined;
+        void saveAudioBlob(recId, blob).then((savedToIdb) => {
           addRecording({
+            id: recId,
+            filename: `${recId}.${ext}`,
             durationSeconds: Math.max(1, secondsRef.current),
-            sizeBytes: blob.size || secondsRef.current * 4200,
+            sizeBytes: blob.size,
             mimeType: blob.type || 'audio/webm',
-            note: note.trim() || 'Silent Evidence Capture',
+            note: note.trim() || 'Safety Audio Evidence',
             audioUrl,
+            storageBackend: savedToIdb ? 'indexeddb' : 'memory',
+            uploadStatus: 'local_only',
+            protectionStatus: 'standard',
+            consentStatus: 'granted',
             locationUrl: currentLocation
               ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
               : undefined,
           });
-        };
-        recorder.start();
-        mediaRecorderRef.current = recorder;
-      }
-    } catch {
-      // Headless/no-mic fallback still records metadata cleanly
+          setNote('');
+        });
+      };
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      isRecordingRef.current = true;
+      recordingService.notifyRecordingStarted();
+      timerRef.current = window.setInterval(() => {
+        secondsRef.current += 1;
+        setSeconds(secondsRef.current);
+      }, 1000);
+    } catch (err) {
+      setRecordingError(
+        err instanceof Error ? err.message : 'Microphone access failed. Recording did not start.',
+      );
     }
   };
 
-  const stopRecording = (): void => {
+  const stopRecording = async (): Promise<void> => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
     setIsRecording(false);
+    isRecordingRef.current = false;
+
+    if (isAndroidNativeApp()) {
+      const res = await SurakshakNative.stopAudioRecording();
+      recordingService.notifyRecordingStopped();
+      if (res.stopped && res.localPath) {
+        addRecording({
+          id: res.recordingId || `rec_${Date.now()}`,
+          filename: res.filename || 'recording.m4a',
+          localPath: res.localPath,
+          durationSeconds: Math.max(1, Math.round((res.durationMs || secondsRef.current * 1000) / 1000)),
+          sizeBytes: res.sizeBytes,
+          mimeType: res.mimeType || 'audio/mp4',
+          note: note.trim() || 'Safety Audio Evidence',
+          storageBackend: 'android_private',
+          uploadStatus: 'local_only',
+          protectionStatus: 'standard',
+          consentStatus: 'granted',
+          locationUrl: currentLocation
+            ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
+            : undefined,
+        });
+        setNote('');
+      }
+      return;
+    }
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
       mediaRecorderRef.current = null;
+      recordingService.notifyRecordingStopped();
+    }
+  };
+
+  const handleDelete = async (id: string, force = false): Promise<void> => {
+    const target = recordings.find((r) => r.id === id);
+    if (!target) return;
+    const res = await recordingService.deleteRecording(target, force);
+    if (!res.deleted && res.reason === 'protected_evidence') {
+      setProtectionBlockedMsg(
+        'This recording is marked as Protected Evidence. Unprotect it first before deleting.',
+      );
+      setDeleteConfirmId(null);
       return;
     }
-    addRecording({
-      durationSeconds: Math.max(1, secondsRef.current),
-      sizeBytes: Math.max(1, secondsRef.current) * 4096,
-      mimeType: 'audio/webm',
-      note: note.trim() || 'Silent Evidence Capture',
-      locationUrl: currentLocation
-        ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
-        : undefined,
-    });
-    setNote('');
+    setDeleteConfirmId(null);
+  };
+
+  const handleConfirmCloudBackup = (id: string): void => {
+    // Explicit opt-in backup; actual upload requires configured Firebase Storage
+    updateRecordingMetadata(id, { uploadStatus: 'pending_consent', consentStatus: 'granted' });
+    setBackupTargetId(null);
   };
 
   return (
@@ -857,10 +1002,47 @@ export function SilentRecordingScreen({ onBack }: ScreenProps): React.JSX.Elemen
             {t('home.silentRecording')}
           </h1>
           <p className="text-xs text-stone dark:text-dark-text-secondary">
-            Discreet audio evidence capture with GPS timestamp
+            Private local audio evidence capture &amp; playback
           </p>
         </div>
       </div>
+
+      {permState === 'denied' && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-error-red/30 bg-error-red/10 p-3.5 text-xs text-error-red">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>Microphone permission is denied. Enable Microphone access to record audio.</span>
+          </div>
+          {isAndroidNativeApp() && (
+            <button
+              type="button"
+              onClick={() => void SurakshakNative.openAppSettings()}
+              className="shrink-0 rounded-lg bg-error-red px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+            >
+              Open Settings
+            </button>
+          )}
+        </div>
+      )}
+
+      {recordingError && (
+        <div className="rounded-2xl border border-error-red/30 bg-error-red/10 p-3 text-xs font-medium text-error-red">
+          {recordingError}
+        </div>
+      )}
+
+      {protectionBlockedMsg && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-saffron/40 bg-saffron/10 p-3 text-xs font-medium text-saffron">
+          <span>{protectionBlockedMsg}</span>
+          <button
+            type="button"
+            onClick={() => setProtectionBlockedMsg(null)}
+            className="text-xs font-bold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-col items-center rounded-3xl border border-stone/15 bg-white p-6 text-center dark:border-dark-border dark:bg-charcoal">
         <div
@@ -870,57 +1052,263 @@ export function SilentRecordingScreen({ onBack }: ScreenProps): React.JSX.Elemen
         >
           <Mic className="h-10 w-10" />
         </div>
-        <p className="mt-4 font-mono text-3xl font-black tabular-nums text-ink dark:text-off-white">
+        {isRecording && (
+          <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-error-red/10 px-3 py-1 text-[11px] font-bold text-error-red">
+            ● RECORDING ACTIVE — Stored locally in private app directory
+          </span>
+        )}
+        <p className="mt-3 font-mono text-3xl font-black tabular-nums text-ink dark:text-off-white">
           {formatSecondsAsClock(seconds)}
         </p>
         <input
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional note (e.g. Auto driver dispute)"
+          placeholder="Optional note (e.g. Route dispute)"
+          disabled={isRecording}
           className="mt-4 w-full max-w-sm rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
         />
         <button
           type="button"
-          onClick={() => (isRecording ? stopRecording() : void startRecording())}
+          onClick={() => (isRecording ? void stopRecording() : handleStartClick())}
           className={`mt-4 flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-bold text-white shadow cursor-pointer ${
             isRecording ? 'bg-ink dark:bg-error-red' : 'bg-[#BE123C]'
           }`}
         >
           {isRecording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          {isRecording ? 'Stop & Save Evidence' : 'Start Silent Recording'}
+          {isRecording ? 'Stop & Save Evidence' : 'Start Recording'}
         </button>
       </div>
 
+      {/* Recording History / Evidence Vault */}
       <div className="space-y-2.5">
         <h2 className="text-xs font-bold uppercase tracking-wider text-stone dark:text-dark-text-secondary">
-          Evidence Vault ({recordings.length})
+          Recording History ({recordings.length})
         </h2>
-        {recordings.map((rec) => (
-          <div
-            key={rec.id}
-            className="flex items-center justify-between gap-3 rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-bold text-ink dark:text-off-white">{rec.note}</p>
-              <p className="text-xs text-stone dark:text-dark-text-secondary">
-                {formatSecondsAsClock(rec.durationSeconds)} •{' '}
-                {Math.max(1, Math.round(rec.sizeBytes / 1024))} KB •{' '}
-                {formatTimestamp(new Date(rec.createdAt))}
-              </p>
-              {rec.audioUrl && (
-                <audio controls src={rec.audioUrl} className="mt-2 h-8 w-full max-w-xs" />
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => deleteRecording(rec.id)}
-              className="rounded-xl bg-error-red/10 p-2 text-error-red cursor-pointer"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+
+        {recordings.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-stone/25 bg-white p-6 text-center text-xs text-stone dark:border-dark-border dark:bg-charcoal dark:text-dark-text-secondary">
+            No recordings saved yet. Recordings are stored privately on your device and never uploaded automatically.
           </div>
-        ))}
+        ) : (
+          recordings.map((rec) => {
+            const isActive = playback.activeRecordingId === rec.id;
+            const isPlaying = isActive && playback.status === 'playing';
+            const isPaused = isActive && playback.status === 'paused';
+            const isMissing = isActive && playback.status === 'file_missing';
+            const isError = isActive && playback.status === 'error';
+            const isProtected = rec.protectionStatus === 'protected_evidence';
+            const totalDur = isActive && playback.durationSeconds > 0 ? playback.durationSeconds : rec.durationSeconds;
+            const pos = isActive ? playback.positionSeconds : 0;
+
+            return (
+              <div
+                key={rec.id}
+                className="space-y-2.5 rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-sm font-bold text-ink dark:text-off-white">{rec.note}</p>
+                      {isProtected && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-shakti-purple/15 px-2 py-0.5 text-[10px] font-bold text-shakti-purple">
+                          <Lock className="h-3 w-3" />
+                          Protected
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 rounded-md bg-stone/10 px-2 py-0.5 text-[10px] font-semibold text-stone dark:text-dark-text-secondary">
+                        {rec.uploadStatus === 'uploaded' ? (
+                          <>
+                            <Cloud className="h-3 w-3 text-forest-green" /> Backed up
+                          </>
+                        ) : (
+                          <>
+                            <CloudOff className="h-3 w-3" /> Local only
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
+                      {formatSecondsAsClock(rec.durationSeconds)} •{' '}
+                      {Math.max(1, Math.round(rec.sizeBytes / 1024))} KB •{' '}
+                      {formatTimestamp(new Date(rec.createdAt))}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleRecordingProtection(rec.id)}
+                      title={isProtected ? 'Unprotect evidence' : 'Protect evidence from deletion'}
+                      className={`rounded-xl p-2 cursor-pointer ${
+                        isProtected
+                          ? 'bg-shakti-purple/15 text-shakti-purple'
+                          : 'bg-stone/10 text-stone'
+                      }`}
+                    >
+                      {isProtected ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBackupTargetId(rec.id)}
+                      title="Optional Cloud Backup"
+                      className="rounded-xl bg-stone/10 p-2 text-ink dark:text-off-white cursor-pointer"
+                    >
+                      <Cloud className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmId(rec.id)}
+                      title="Delete recording"
+                      className="rounded-xl bg-error-red/10 p-2 text-error-red cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Audio Player Controls */}
+                <div className="rounded-xl bg-off-white p-2.5 dark:bg-near-black">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={isPlaying ? 'Pause' : 'Play'}
+                      onClick={() => {
+                        if (isPlaying) void recordingService.pause();
+                        else if (isPaused) void recordingService.resume();
+                        else void recordingService.play(rec);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-shakti-purple text-white cursor-pointer"
+                    >
+                      {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Seek backward 10s"
+                      disabled={!isActive}
+                      onClick={() => void recordingService.seek(Math.max(0, pos - 10))}
+                      className="rounded-lg p-1.5 text-stone disabled:opacity-40 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, totalDur)}
+                      value={pos}
+                      disabled={!isActive}
+                      onChange={(e) => void recordingService.seek(Number(e.target.value))}
+                      className="h-1.5 flex-1 accent-shakti-purple"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Seek forward 10s"
+                      disabled={!isActive}
+                      onClick={() => void recordingService.seek(Math.min(totalDur, pos + 10))}
+                      className="rounded-lg p-1.5 text-stone disabled:opacity-40 cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="font-mono text-[11px] tabular-nums text-stone dark:text-dark-text-secondary">
+                      {formatSecondsAsClock(pos)} / {formatSecondsAsClock(totalDur)}
+                    </span>
+                  </div>
+                  {(isMissing || isError) && playback.error && (
+                    <p className="mt-1.5 text-[11px] font-medium text-error-red">{playback.error}</p>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
       </div>
+
+      {/* Consent Modal */}
+      {showConsentModal && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl dark:bg-charcoal">
+            <h3 className="text-base font-extrabold text-ink dark:text-off-white">
+              Microphone &amp; Recording Consent
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-stone dark:text-dark-text-secondary">
+              Surakshak uses your microphone only when you explicitly tap Start Recording. Audio is stored privately on your device, never starts silently, and is never uploaded to the cloud without your separate permission. Please comply with local laws regarding audio recording.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowConsentModal(false)}
+                className="flex-1 rounded-xl border border-stone/20 py-2.5 text-xs font-semibold text-stone cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={acceptConsent}
+                className="flex-1 rounded-xl bg-shakti-purple py-2.5 text-xs font-bold text-white cursor-pointer"
+              >
+                I Understand &amp; Allow
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteConfirmId && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl dark:bg-charcoal">
+            <h3 className="text-base font-extrabold text-ink dark:text-off-white">Delete Recording?</h3>
+            <p className="mt-2 text-xs text-stone dark:text-dark-text-secondary">
+              This will permanently remove the audio file and metadata from local storage.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmId(null)}
+                className="flex-1 rounded-xl border border-stone/20 py-2 text-xs font-semibold text-stone cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDelete(deleteConfirmId)}
+                className="flex-1 rounded-xl bg-error-red py-2 text-xs font-bold text-white cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Opt-in Cloud Backup Modal */}
+      {backupTargetId && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl dark:bg-charcoal">
+            <h3 className="text-base font-extrabold text-ink dark:text-off-white">
+              Optional Encrypted Cloud Backup
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-stone dark:text-dark-text-secondary">
+              You are choosing to back up this specific audio recording to your private Firebase account storage. No public link will be created. Sign in under Cloud Sync to complete upload.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setBackupTargetId(null)}
+                className="flex-1 rounded-xl border border-stone/20 py-2 text-xs font-semibold text-stone cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmCloudBackup(backupTargetId)}
+                className="flex-1 rounded-xl bg-shakti-purple py-2 text-xs font-bold text-white cursor-pointer"
+              >
+                Approve Backup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1525,9 +1913,57 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
   );
 }
 
+const ALERT_TYPE_FILTERS: { type: UnifiedAlertEvent['type']; label: string }[] = [
+  { type: 'sos_triggered', label: 'SOS' },
+  { type: 'journey_started', label: 'Journey Start' },
+  { type: 'journey_arrival', label: 'Arrival' },
+  { type: 'journey_escalated', label: 'Journey Escalated' },
+  { type: 'journey_safety_event', label: 'Journey Safety' },
+  { type: 'stationary_alert', label: 'Stationary' },
+  { type: 'unsafe_zone_proximity', label: 'Unsafe Zone' },
+  { type: 'sms_handoff', label: 'SMS Handoff' },
+  { type: 'radar_emergency', label: 'Radar' },
+];
+
+const DELIVERY_STATUS_LABELS: Record<UnifiedAlertEvent['deliveryStatus'], string> = {
+  handoff_started: 'Handoff started',
+  pending: 'Pending',
+  failed: 'Failed',
+  confirmed: 'Confirmed',
+};
+
+function matchesDayFilter(event: UnifiedAlertEvent, range: 'all' | 'today' | '7d' | '30d'): boolean {
+  if (range === 'all') return true;
+  const now = Date.now();
+  if (range === 'today') {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return event.createdAt >= start.getTime();
+  }
+  const windowMs = range === '7d' ? 7 * 86_400_000 : 30 * 86_400_000;
+  return event.createdAt >= now - windowMs;
+}
+
 export function SmsAlertHistoryScreen({ onBack }: ScreenProps): React.JSX.Element {
   const smsHistory = useSafetyStore((s) => s.smsHistory);
   const clearSmsHistory = useSafetyStore((s) => s.clearSmsHistory);
+  const alertEvents = useAlertHistoryStore((s) => s.events);
+  const clearAlertHistory = useAlertHistoryStore((s) => s.clearHistory);
+
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<UnifiedAlertEvent['type'] | 'all'>('all');
+  const [dateRange, setDateRange] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const filtered = useMemo(() => {
+    let result = alertEvents;
+    if (typeFilter !== 'all') {
+      result = filterAlertEvents(result, { types: [typeFilter] });
+    }
+    result = result.filter((e) => matchesDayFilter(e, dateRange));
+    return filterAlertEvents(result, { search });
+  }, [alertEvents, typeFilter, dateRange, search]);
 
   return (
     <div className="space-y-5 pb-6">
@@ -1541,18 +1977,16 @@ export function SmsAlertHistoryScreen({ onBack }: ScreenProps): React.JSX.Elemen
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div>
-            <h1 className="text-xl font-extrabold text-ink dark:text-off-white">
-              SMS Alert History
-            </h1>
+            <h1 className="text-xl font-extrabold text-ink dark:text-off-white">Alert History</h1>
             <p className="text-xs text-stone dark:text-dark-text-secondary">
-              Latest {smsHistory.length} dispatched alerts
+              {filtered.length} of {alertEvents.length} unified safety events
             </p>
           </div>
         </div>
-        {smsHistory.length > 0 && (
+        {alertEvents.length > 0 && (
           <button
             type="button"
-            onClick={clearSmsHistory}
+            onClick={() => setConfirmClear(true)}
             className="text-xs font-semibold text-error-red hover:underline cursor-pointer"
           >
             Clear All
@@ -1560,45 +1994,161 @@ export function SmsAlertHistoryScreen({ onBack }: ScreenProps): React.JSX.Elemen
         )}
       </div>
 
-      {smsHistory.length === 0 ? (
+      {confirmClear && (
+        <div className="rounded-2xl border border-error-red/30 bg-error-red/5 p-4">
+          <p className="text-xs font-semibold text-ink dark:text-off-white">
+            Delete the entire alert history? This cannot be undone.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                clearAlertHistory();
+                clearSmsHistory();
+                setConfirmClear(false);
+              }}
+              className="rounded-lg bg-error-red px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+            >
+              Yes, clear everything
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClear(false)}
+              className="rounded-lg border border-stone/20 px-3 py-1.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Search + filters */}
+      <div className="space-y-2.5 rounded-3xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal">
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search events, places, IDs…"
+          aria-label="Search alert history"
+          className="w-full rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
+        />
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTypeFilter('all')}
+            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+              typeFilter === 'all'
+                ? 'bg-shakti-purple text-white'
+                : 'border border-stone/20 text-stone dark:border-dark-border dark:text-dark-text-secondary'
+            }`}
+          >
+            All
+          </button>
+          {ALERT_TYPE_FILTERS.map((f) => (
+            <button
+              key={f.type}
+              type="button"
+              onClick={() => setTypeFilter(f.type)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                typeFilter === f.type
+                  ? 'bg-shakti-purple text-white'
+                  : 'border border-stone/20 text-stone dark:border-dark-border dark:text-dark-text-secondary'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-1.5">
+          {(['all', 'today', '7d', '30d'] as const).map((range) => (
+            <button
+              key={range}
+              type="button"
+              onClick={() => setDateRange(range)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                dateRange === range
+                  ? 'bg-shakti-purple text-white'
+                  : 'border border-stone/20 text-stone dark:border-dark-border dark:text-dark-text-secondary'
+              }`}
+            >
+              {range === 'all' ? 'Any date' : range === 'today' ? 'Today' : range === '7d' ? 'Last 7 days' : 'Last 30 days'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-stone/25 bg-white p-8 text-center text-sm text-stone dark:border-dark-border dark:bg-charcoal dark:text-dark-text-secondary">
-          No SOS or journey SMS alerts dispatched yet.
+          No alert events recorded yet. SOS triggers, journey events, stationary alerts, unsafe-zone
+          proximity warnings, SMS handoffs and radar emergencies will appear here.
         </div>
       ) : (
         <div className="space-y-3">
-          {smsHistory.map((item) => {
-            const countInfo = item.messagePreview
-              ? calculateSMSCharacterCount(item.messagePreview)
-              : null;
+          {filtered.map((event) => {
+            const smsRecord = smsHistory.find(
+              (sms) => sms.timestamp <= event.createdAt && sms.timestamp >= event.createdAt - 60_000,
+            );
+            const isDetailOpen = detailId === event.id;
             return (
               <div
-                key={item.id}
+                key={event.id}
                 className="rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
               >
-                <div className="flex items-center justify-between">
-                  <span className="rounded-md bg-primary-red/10 px-2 py-0.5 text-[11px] font-bold uppercase text-primary-red">
-                    {item.type.replace('_', ' ')}
-                  </span>
-                  <span className="text-xs text-stone dark:text-dark-text-secondary">
-                    {formatTimestamp(new Date(item.timestamp))}
-                  </span>
-                </div>
-                <p className="mt-2 text-xs font-medium text-ink dark:text-off-white">
-                  Sent to:{' '}
-                  {item.contactsSent.length > 0
-                    ? item.contactsSent.join(', ')
-                    : 'No contacts configured (logged locally)'}
-                </p>
-                {item.messagePreview && (
-                  <p className="mt-2 whitespace-pre-line rounded-xl bg-off-white p-2.5 font-mono text-[11px] text-ink dark:bg-near-black dark:text-off-white">
-                    {item.messagePreview}
+                <button
+                  type="button"
+                  onClick={() => setDetailId(isDetailOpen ? null : event.id)}
+                  className="w-full text-left cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-bold uppercase ${
+                        event.deliveryStatus === 'failed'
+                          ? 'bg-error-red/10 text-error-red'
+                          : 'bg-shakti-purple/10 text-shakti-purple'
+                      }`}
+                    >
+                      {event.type.replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-xs text-stone dark:text-dark-text-secondary">
+                      {formatTimestamp(new Date(event.createdAt))}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm font-bold text-ink dark:text-off-white">{event.title}</p>
+                  <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
+                    {event.description}
                   </p>
-                )}
-                {countInfo && (
-                  <p className="mt-1.5 text-[10px] text-stone dark:text-dark-text-secondary">
-                    {countInfo.charCount} chars • {countInfo.segments} SMS segment(s) (
-                    {countInfo.isUnicode ? 'UCS-2' : 'GSM-7'})
-                  </p>
+                </button>
+                {isDetailOpen && (
+                  <div className="mt-3 space-y-1.5 border-t border-stone/10 pt-3 text-[11px] text-stone dark:border-dark-border dark:text-dark-text-secondary">
+                    <p>
+                      <span className="font-bold">Status:</span>{' '}
+                      {DELIVERY_STATUS_LABELS[event.deliveryStatus]}
+                    </p>
+                    {event.relatedId && (
+                      <p>
+                        <span className="font-bold">Related ID:</span> {event.relatedId}
+                      </p>
+                    )}
+                    {event.contactsSummary && (
+                      <p>
+                        <span className="font-bold">Contacts:</span> {event.contactsSummary}
+                      </p>
+                    )}
+                    {event.location && (
+                      <p>
+                        <span className="font-bold">Location:</span>{' '}
+                        {event.location.locationUrl ??
+                          `${event.location.latitude.toFixed(5)}, ${event.location.longitude.toFixed(5)}`}
+                      </p>
+                    )}
+                    <p>
+                      <span className="font-bold">Event ID:</span> {event.id}
+                    </p>
+                    {smsRecord?.messagePreview && (
+                      <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-off-white p-2 font-mono text-[10px] text-ink dark:bg-near-black dark:text-off-white">
+                        {smsRecord.messagePreview}
+                      </pre>
+                    )}
+                  </div>
                 )}
               </div>
             );

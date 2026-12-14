@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { STORAGE_KEYS } from '@/constants/storage';
 import type { Language, User } from '@/types/user.types';
+import { formatIndianPhone, validateIndianPhone } from '@/utils/phone.utils';
 
 export interface AuthUserCredential {
   uid: string;
@@ -16,6 +17,13 @@ interface AuthStore {
   isInitialized: boolean;
   setUser: (user: AuthUserCredential | null) => void;
   setWomenSafetyUser: (user: User | null) => void;
+  updateProfile: (patch: {
+    name?: string;
+    phone?: string;
+    city?: string;
+    state?: string;
+    profilePhotoDataUrl?: string;
+  }) => { ok: boolean; error?: string };
   setGuest: (isGuest: boolean) => void;
   setGuestSigningIn: (isGuestSigningIn: boolean) => void;
   setLoading: (loading: boolean) => void;
@@ -56,7 +64,7 @@ export function createDefaultUser(
   };
 }
 
-export const useAuthStore = create<AuthStore>((set) => ({
+export const useAuthStore = create<AuthStore>((set, get) => ({
   ...initialState,
   setUser: (user): void => set({ user }),
   setWomenSafetyUser: (womenSafetyUser): void => {
@@ -71,6 +79,65 @@ export const useAuthStore = create<AuthStore>((set) => ({
     }
     set({ womenSafetyUser });
   },
+  updateProfile: (patch) => {
+    const current = get().womenSafetyUser;
+    if (!current || current.isGuest) {
+      return { ok: false, error: 'guest_cannot_edit' };
+    }
+    if (patch.name !== undefined) {
+      const name = patch.name.trim();
+      if (name.length < 2 || name.length > 60) {
+        return { ok: false, error: 'invalid_name' };
+      }
+      patch = { ...patch, name };
+    }
+    if (patch.phone !== undefined) {
+      if (!validateIndianPhone(patch.phone)) {
+        return { ok: false, error: 'invalid_phone' };
+      }
+      patch = { ...patch, phone: formatIndianPhone(patch.phone) };
+    }
+    if (patch.city !== undefined) {
+      const city = patch.city.trim();
+      if (city.length < 2 || city.length > 60) {
+        return { ok: false, error: 'invalid_city' };
+      }
+      patch = { ...patch, city };
+    }
+    if (patch.state !== undefined) {
+      const state = patch.state.trim();
+      if (state.length < 2 || state.length > 60) {
+        return { ok: false, error: 'invalid_state' };
+      }
+      patch = { ...patch, state };
+    }
+    if (patch.profilePhotoDataUrl !== undefined) {
+      try {
+        if (patch.profilePhotoDataUrl === '') {
+          localStorage.removeItem(STORAGE_KEYS.PROFILE_PHOTO_DATA_URL);
+        } else {
+          localStorage.setItem(
+            STORAGE_KEYS.PROFILE_PHOTO_DATA_URL,
+            patch.profilePhotoDataUrl,
+          );
+        }
+      } catch {
+        // photo too large for storage — keep profile text edits, skip photo
+      }
+    }
+    const updated: User = {
+      ...current,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+      ...(patch.city !== undefined ? { city: patch.city } : {}),
+      ...(patch.state !== undefined ? { state: patch.state } : {}),
+      updatedAt: Date.now(),
+    };
+    // Reuse setWomenSafetyUser so the localStorage profile cache is refreshed.
+    get().setWomenSafetyUser(updated);
+    return { ok: true };
+  },
+
   setGuest: (isGuest): void => set({ isGuest }),
   setGuestSigningIn: (isGuestSigningIn): void => set({ isGuestSigningIn }),
   setLoading: (isLoading): void => set({ isLoading }),

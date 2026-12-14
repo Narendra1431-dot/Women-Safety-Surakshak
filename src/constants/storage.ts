@@ -33,6 +33,17 @@ export const STORAGE_KEYS = {
   SOS_ACTIVATION_GESTURE: 'womensafety_sos_activation_gesture',
   CHECKIN_SESSION_STATE: 'womensafety_checkin_session_state',
   CHECKIN_ESCALATION_HISTORY: 'womensafety_checkin_escalation_history',
+  VOICE_NOTIFICATION_SETTINGS: 'womensafety_voice_notification_settings',
+  SAFETY_SETTINGS_SCHEMA_VERSION: 'womensafety_safety_settings_schema_version',
+  SAFETY_SETTINGS_EXTENDED: 'womensafety_safety_settings_extended',
+  DIAGNOSTIC_LOGS: 'womensafety_diagnostic_logs',
+  DIAGNOSTIC_LAST_REPORT: 'womensafety_diagnostic_last_report',
+  CLOUD_SYNC_QUEUE: 'womensafety_cloud_sync_queue',
+  CLOUD_SYNC_STATE: 'womensafety_cloud_sync_state',
+  CLOUD_PRIVACY_CONSENT: 'womensafety_cloud_privacy_consent',
+  RECORDING_CONSENT_ACCEPTED: 'womensafety_recording_consent_accepted',
+  UNIFIED_ALERT_HISTORY: 'womensafety_unified_alert_history',
+  PROFILE_PHOTO_DATA_URL: 'womensafety_profile_photo_data_url',
 } as const;
 
 export const STORAGE_FLAG_ON = 'true';

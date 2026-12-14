@@ -9,6 +9,7 @@ export interface LanguageOption {
 
 export const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
   { code: 'en', flag: '🇬🇧', native: 'English', englishName: 'English' },
+  { code: 'te', flag: '🇮🇳', native: 'తెలుగు', englishName: 'Telugu' },
   { code: 'hi', flag: '🇮🇳', native: 'हिन्दी', englishName: 'Hindi' },
   { code: 'mr', flag: '🇮🇳', native: 'मराठी', englishName: 'Marathi' },
 ];

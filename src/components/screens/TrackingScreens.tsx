@@ -17,6 +17,7 @@ import {
   SAFE_JOURNEY_ETA_PRESETS_MINUTES,
 } from '@/constants/config';
 import { requestFreshLocation, shareLocationText, watchLiveLocation } from '@/services/location.service';
+import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAutomationStore } from '@/stores/automation.store';
 import { useLocationStore } from '@/stores/location.store';
@@ -436,6 +437,20 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       title: 'Safe Journey Started',
       message: `Monitoring ${dest} for ${etaMinutes} min with 5-min stop & unsafe-zone alerts.`,
     });
+    useAlertHistoryStore
+      .getState()
+      .logAlert({
+        type: 'journey_started',
+        title: 'Safe Journey Started',
+        description: `Monitoring ${dest} for ${etaMinutes} min.`,
+        relatedId: journeyId,
+        location: loc
+          ? { latitude: loc.latitude, longitude: loc.longitude, locationUrl: locUrl }
+          : null,
+        contactsSummary: contacts.length > 0 ? contacts.map((c) => c.name).join(', ') : null,
+        dedupeKey: `journey_started_${journeyId}`,
+        language: profile?.language ?? 'en',
+      });
 
     const msg = buildSafeJourneyStartMessage(
       profile?.name || 'SURAKSHAK User',
@@ -471,13 +486,30 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       currentLocUrl,
       msg,
     );
+    useAlertHistoryStore.getState().logAlert({
+      type: 'journey_arrival',
+      title: 'Safe Journey Completed',
+      description: `Arrived safely at ${dest}.`,
+      relatedId: journeySessionId ?? null,
+      location: currentLocation
+        ? {
+            latitude: currentLocation.latitude,
+            longitude: currentLocation.longitude,
+            locationUrl: currentLocUrl,
+          }
+        : null,
+      contactsSummary: contacts.length > 0 ? contacts.map((c) => c.name).join(', ') : null,
+      deliveryStatus: 'handoff_started',
+      dedupeKey: `journey_done_${endedAt}`,
+      language: profile?.language ?? 'en',
+    });
     stopSafeCheckIn();
     setSafeJourneyActive(false);
     setJourneyEndpoints(null, null, null);
     addJourneySummary({
       id: journeySessionId ?? `SRK-JRN-${endedAt}`,
       destination: dest,
-      startedAt: journeyStartedAt ?? endedAt,
+      startedAt: useAutomationStore.getState().journeyStartedAt ?? endedAt,
       endedAt,
       status: 'completed',
       stopAlertsTriggered: 0,
@@ -546,6 +578,13 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       endedAt,
       status: 'cancelled',
       stopAlertsTriggered: 0,
+    });
+    useAlertHistoryStore.getState().logAlert({
+      type: 'journey_safety_event',
+      title: 'Safe Journey Cancelled',
+      description: `Journey to ${dest} was cancelled.`,
+      relatedId: journeySessionId ?? null,
+      language: profile?.language ?? 'en',
     });
   };
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import en from '@/i18n/locales/en.json';
 import hi from '@/i18n/locales/hi.json';
 import mr from '@/i18n/locales/mr.json';
+import te from '@/i18n/locales/te.json';
 
 type Catalogue = { [key: string]: string | Catalogue };
 
@@ -27,6 +28,7 @@ describe('translation catalogues', () => {
   it.each([
     ['hi', hi],
     ['mr', mr],
+    ['te', te],
   ])('%s has exactly the same key set as en', (_language, catalogue) => {
     expect(flatten(catalogue as Catalogue).sort()).toEqual(enKeys);
   });
@@ -41,6 +43,7 @@ describe('translation catalogues', () => {
   it.each([
     ['hi', hi],
     ['mr', mr],
+    ['te', te],
   ])('%s has no missing or empty translations', (_language, catalogue) => {
     const blanks = flatten(catalogue as Catalogue).filter(
       (key) => getNestedValue(catalogue as Catalogue, key) === '',

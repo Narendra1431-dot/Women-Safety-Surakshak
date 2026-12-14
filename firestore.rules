@@ -1,0 +1,65 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasValidSyncMeta(userId) {
+      return request.resource.data.userId == userId
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.updatedAt is number;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 120;
+      allow delete: if isOwner(userId);
+    }
+
+    match /user_settings/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && hasValidSyncMeta(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /emergency_contacts/{userId}/items/{contactId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && hasValidSyncMeta(userId)
+        && request.resource.data.name is string
+        && request.resource.data.phone is string;
+      allow delete: if isOwner(userId);
+    }
+
+    match /journey_sessions/{userId}/items/{journeyId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && hasValidSyncMeta(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /safety_alerts/{userId}/items/{alertId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && hasValidSyncMeta(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /recordings/{userId}/items/{recordingId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && hasValidSyncMeta(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    // Deny all other access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

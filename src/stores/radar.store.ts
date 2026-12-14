@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import {
   DEFAULT_MESH_ALERT_MESSAGE,
   dispatchHybridEmergencyAlert,
@@ -221,6 +222,31 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     const nextHistory = [record, ...state.alertHistory].slice(0, MAX_ALERT_HISTORY);
     saveStoredAlertHistory(nextHistory);
     set({ activeAlert: record, alertHistory: nextHistory });
+
+    // Bug 10: mirror radar emergency into the unified alert history
+    useAlertHistoryStore
+      .getState()
+      .logAlert({
+        type: 'radar_emergency',
+        title: 'Radar Emergency Alert Sent',
+        description: `Mesh alert broadcast to ${state.participants.length} nearby participant(s).`,
+        relatedId: alertId,
+        location:
+          latitude !== null && longitude !== null
+            ? { latitude, longitude }
+            : null,
+        contactsSummary: contacts.length > 0 ? `${contacts.length} contact(s) notified` : null,
+        // 'confirmed' only when real verified dispatch happened (online + SMS recipients);
+        // otherwise reflect the honest mesh handoff state.
+        deliveryStatus:
+          record.ackStatus === 'delivered'
+            ? 'confirmed'
+            : record.ackStatus === 'pending'
+              ? 'handoff_started'
+              : 'pending',
+        dedupeKey: `radar_${alertId}`,
+        language,
+      });
   },
 
   cancelActiveAlert: (): void => {

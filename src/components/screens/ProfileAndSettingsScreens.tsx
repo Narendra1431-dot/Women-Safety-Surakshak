@@ -13,7 +13,7 @@ import {
   Shield,
   Users,
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SOS_PREVIEW_LATITUDE, SOS_PREVIEW_LONGITUDE } from '@/constants/config';
 import { LANGUAGE_OPTIONS, languageLabel } from '@/constants/languages';
@@ -40,9 +40,97 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
   const profile = useAuthStore((s) => s.womenSafetyUser);
   const isGuest = useAuthStore((s) => s.isGuest);
   const signOut = useAuthStore((s) => s.signOut);
+  const updateProfile = useAuthStore((s) => s.updateProfile);
   const contacts = useUserStore((s) => s.emergencyContacts).filter((c) => !c.isPredefined);
   const smsHistory = useSafetyStore((s) => s.smsHistory);
   const recordings = useSafetyStore((s) => s.recordings);
+
+  // ---- Bug 8: inline profile editing state ----
+  const [isEditing, setIsEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editState, setEditState] = useState('');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+  const [profileFeedback, setProfileFeedback] = useState<
+    { kind: 'success' | 'error'; message: string } | null
+  >();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const storedPhotoUrl = (() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.PROFILE_PHOTO_DATA_URL);
+    } catch {
+      return null;
+    }
+  })();
+  const displayPhoto = photoDataUrl ?? storedPhotoUrl ?? profile?.profilePhotoUrl ?? '';
+
+  const startEditing = (): void => {
+    if (!profile) return;
+    setEditName(profile.name ?? '');
+    // Show the editable national form (strip +91) so validation matches user expectation.
+    const national = profile.phone?.replace(/^\+91/, '') ?? '';
+    setEditPhone(national);
+    setEditCity(profile.city ?? '');
+    setEditState(profile.state ?? '');
+    setPhotoDataUrl(null);
+    setProfileFeedback(null);
+    setIsEditing(true);
+  };
+
+  const cancelEditing = (): void => {
+    setIsEditing(false);
+    setProfileFeedback(null);
+  };
+
+  const handlePhotoSelected = (file: File | null): void => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setProfileFeedback({ kind: 'error', message: 'Please choose an image file.' });
+      return;
+    }
+    if (file.size > 1_500_000) {
+      setProfileFeedback({ kind: 'error', message: 'Image too large — please pick one under 1.5 MB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPhotoDataUrl(typeof reader.result === 'string' ? reader.result : null);
+      setProfileFeedback(null);
+    };
+    reader.onerror = () => {
+      setProfileFeedback({ kind: 'error', message: 'Could not read that image.' });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveProfile = (e: React.FormEvent): void => {
+    e.preventDefault();
+    const result = updateProfile({
+      name: editName,
+      phone: editPhone,
+      city: editCity,
+      state: editState,
+      ...(photoDataUrl !== null ? { profilePhotoDataUrl: photoDataUrl } : {}),
+    });
+    if (!result.ok) {
+      const messages: Record<string, string> = {
+        invalid_name: 'Name must be 2-60 characters.',
+        invalid_phone: 'Please enter a valid 10-digit Indian mobile number.',
+        invalid_city: 'City must be 2-60 characters.',
+        invalid_state: 'State must be 2-60 characters.',
+        guest_cannot_edit: 'Guest sessions cannot edit a profile.',
+      };
+      setProfileFeedback({
+        kind: 'error',
+        message: messages[result.error ?? ''] ?? 'Could not save profile.',
+      });
+      return;
+    }
+    setProfileFeedback({ kind: 'success', message: 'Profile saved.' });
+    setIsEditing(false);
+  };
 
   const currentLang = (i18n.language as Language) || 'en';
 
@@ -51,9 +139,17 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
       <div className="rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-shakti-purple text-xl font-extrabold text-white">
-              {(profile?.name ?? 'G').slice(0, 1).toUpperCase()}
-            </div>
+            {displayPhoto ? (
+              <img
+                src={displayPhoto}
+                alt="Profile"
+                className="h-14 w-14 rounded-2xl object-cover"
+              />
+            ) : (
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-shakti-purple text-xl font-extrabold text-white">
+                {(profile?.name ?? 'G').slice(0, 1).toUpperCase()}
+              </div>
+            )}
             <div>
               <h1 className="text-lg font-extrabold text-ink dark:text-off-white">
                 {isGuest ? 'Guest User' : profile?.name ?? 'Women Safety User'}
@@ -61,7 +157,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
               <p className="text-xs text-stone dark:text-dark-text-secondary">
                 {isGuest
                   ? 'Limited local session'
-                  : `${maskPhone(profile?.phone ?? '9876543210')} • ${profile?.city ?? 'Mumbai'}`}
+                  : `${maskPhone(profile?.phone ?? '')} • ${profile?.city ?? ''}${profile?.state ? `, ${profile.state}` : ''}`.trim()}
               </p>
             </div>
           </div>
@@ -74,16 +170,134 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
               Sign In
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={signOut}
-              className="flex items-center gap-1 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-stone hover:text-error-red dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </button>
+            <div className="flex flex-col gap-1.5">
+              {!isEditing && (
+                <button
+                  type="button"
+                  onClick={startEditing}
+                  className="rounded-xl bg-shakti-purple px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Edit Profile
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={signOut}
+                className="flex items-center gap-1 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-stone hover:text-error-red dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
           )}
         </div>
+
+        {/* Bug 8: profile edit form */}
+        {isEditing && profile && (
+          <form onSubmit={handleSaveProfile} className="mt-4 space-y-2.5 border-t border-stone/10 pt-4 dark:border-dark-border">
+            <div className="flex items-center gap-3">
+              {photoDataUrl ?? storedPhotoUrl ? (
+                <img
+                  src={photoDataUrl ?? storedPhotoUrl ?? ''}
+                  alt="Preview"
+                  className="h-12 w-12 rounded-xl object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-shakti-purple/10 text-lg font-extrabold text-shakti-purple">
+                  {(editName || 'U').slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-lg border border-stone/20 px-3 py-1.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
+                >
+                  Choose Photo
+                </button>
+                {(photoDataUrl ?? storedPhotoUrl) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoDataUrl('');
+                      if (fileInputRef.current) fileInputRef.current.value = '';
+                    }}
+                    className="rounded-lg border border-error-red/30 px-3 py-1.5 text-xs font-semibold text-error-red cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handlePhotoSelected(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            <input
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="Full Name"
+              aria-label="Full Name"
+              maxLength={60}
+              className="w-full rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
+            />
+            <input
+              value={editPhone}
+              onChange={(e) => setEditPhone(e.target.value)}
+              placeholder="10-digit mobile number"
+              aria-label="Phone"
+              inputMode="numeric"
+              className="w-full rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
+            />
+            <div className="flex gap-2">
+              <input
+                value={editCity}
+                onChange={(e) => setEditCity(e.target.value)}
+                placeholder="City"
+                aria-label="City"
+                maxLength={60}
+                className="w-1/2 rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
+              />
+              <input
+                value={editState}
+                onChange={(e) => setEditState(e.target.value)}
+                placeholder="State"
+                aria-label="State"
+                maxLength={60}
+                className="w-1/2 rounded-xl border border-stone/20 bg-off-white px-3.5 py-2 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
+              />
+            </div>
+            {profileFeedback && (
+              <p
+                className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                  profileFeedback.kind === 'success'
+                    ? 'bg-forest-green/10 text-forest-green'
+                    : 'bg-error-red/10 text-error-red'
+                }`}
+              >
+                {profileFeedback.message}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={cancelEditing}
+                className="rounded-xl border border-stone/20 px-4 py-2 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Language Switcher */}
@@ -92,7 +306,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
           <Globe className="h-4 w-4 text-shakti-purple" />
           Language ({languageLabel(currentLang)})
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {LANGUAGE_OPTIONS.map((lang) => (
             <button
               key={lang.code}
@@ -120,8 +334,8 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
             route: 'emergency-contacts' as const,
           },
           {
-            label: 'SMS Alert History',
-            sub: `${smsHistory.length} alerts logged`,
+            label: 'Alert History',
+            sub: `${smsHistory.length} SMS alerts logged`,
             icon: History,
             route: 'sms-alert-history' as const,
           },
@@ -133,9 +347,21 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
           },
           {
             label: 'Safety & Disguise Settings',
-            sub: 'Shake SOS, PIN disguise, custom SOS template',
+            sub: 'SOS, Voice, Recording, Journey, Privacy',
             icon: Settings,
             route: 'settings' as const,
+          },
+          {
+            label: 'System Diagnostics',
+            sub: 'GPS, Mic, TTS, Bluetooth, Network & Storage',
+            icon: Shield,
+            route: 'diagnostics' as const,
+          },
+          {
+            label: 'Cloud Sync & Privacy',
+            sub: 'Firebase Auth, Offline Queue & Consent',
+            icon: Bell,
+            route: 'cloud-sync' as const,
           },
         ].map((item) => {
           const Icon = item.icon;

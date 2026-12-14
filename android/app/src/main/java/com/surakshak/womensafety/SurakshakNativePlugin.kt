@@ -9,7 +9,12 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import java.io.File
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -70,7 +75,15 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private var pendingSpeechText: String? = null
     private var pendingSpeechLang: String = "en"
+    private var pendingSpeechRate: Float = 1.0f
+    private var pendingSpeechVolume: Float = 1.0f
     private var speechRecognizer: SpeechRecognizer? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var activeRecordingFile: File? = null
+    private var activeRecordingId: String? = null
+    private var activeRecordingStartedAt: Long = 0L
+    private var mediaPlayer: MediaPlayer? = null
 
     override fun load() {
         super.load()
@@ -540,31 +553,106 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
     // --- Interactive Fake Call: TTS & Speech Recognition ---
 
+    private fun resolveTtsLocale(lang: String): Locale {
+        return when {
+            lang.startsWith("te") -> Locale("te", "IN")
+            lang.startsWith("hi") -> Locale("hi", "IN")
+            lang.startsWith("mr") -> Locale("mr", "IN")
+            else -> Locale("en", "IN")
+        }
+    }
+
+    private fun requestTransientAudioFocus() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(null)
+        }
+    }
+
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    notifyListeners("onTtsState", JSObject().put("state", "speaking"))
+                    notifyListeners("onTtsState", JSObject().put("state", "speaking").put("utteranceId", utteranceId))
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    notifyListeners("onTtsState", JSObject().put("state", "done"))
+                    abandonTransientAudioFocus()
+                    notifyListeners("onTtsState", JSObject().put("state", "done").put("utteranceId", utteranceId))
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    notifyListeners("onTtsState", JSObject().put("state", "error"))
+                    abandonTransientAudioFocus()
+                    notifyListeners("onTtsState", JSObject().put("state", "error").put("utteranceId", utteranceId))
                 }
             })
             val pendingText = pendingSpeechText
             if (!pendingText.isNullOrBlank()) {
                 val lang = pendingSpeechLang
+                val rate = pendingSpeechRate
+                val vol = pendingSpeechVolume
                 pendingSpeechText = null
-                val locale = if (lang.startsWith("te")) Locale("te", "IN") else Locale("en", "IN")
+                val locale = resolveTtsLocale(lang)
                 tts?.language = locale
-                tts?.speak(pendingText, TextToSpeech.QUEUE_FLUSH, null, "surakshak_utt_${System.currentTimeMillis()}")
+                tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol.coerceIn(0.0f, 1.0f))
+                }
+                requestTransientAudioFocus()
+                tts?.speak(pendingText, TextToSpeech.QUEUE_FLUSH, params, "surakshak_utt_${System.currentTimeMillis()}")
             }
+        }
+    }
+
+    @PluginMethod
+    fun checkTtsAvailability(call: PluginCall) {
+        mainHandler.post {
+            if (tts == null) {
+                tts = TextToSpeech(context, this)
+            }
+            val langs = JSObject()
+            val codes = listOf("en", "te", "hi", "mr")
+            for (code in codes) {
+                val res = tts?.isLanguageAvailable(resolveTtsLocale(code)) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                langs.put(code, res >= TextToSpeech.LANG_AVAILABLE)
+            }
+            val voiceCount = try {
+                tts?.voices?.size ?: 0
+            } catch (_: Exception) {
+                0
+            }
+            call.resolve(
+                JSObject()
+                    .put("available", tts != null)
+                    .put("initialized", ttsReady)
+                    .put("languages", langs)
+                    .put("voiceCount", voiceCount)
+            )
         }
     }
 
@@ -572,6 +660,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     fun speakText(call: PluginCall) {
         val text = call.getString("text") ?: ""
         val lang = call.getString("lang") ?: "en"
+        val rate = call.getFloat("rate") ?: 1.0f
+        val volume = call.getFloat("volume") ?: 1.0f
+        val queueMode = call.getString("queueMode") ?: "flush"
+        val utteranceId = call.getString("utteranceId") ?: "surakshak_utt_${System.currentTimeMillis()}"
         if (text.isBlank()) {
             call.reject("Text is required.")
             return
@@ -580,20 +672,39 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             if (tts == null) {
                 pendingSpeechText = text
                 pendingSpeechLang = lang
+                pendingSpeechRate = rate
+                pendingSpeechVolume = volume
                 tts = TextToSpeech(context, this)
-                call.resolve(JSObject().put("queued", true))
+                call.resolve(JSObject().put("queued", true).put("initializing", true))
                 return@post
             }
             if (!ttsReady) {
                 pendingSpeechText = text
                 pendingSpeechLang = lang
-                call.resolve(JSObject().put("queued", true))
+                pendingSpeechRate = rate
+                pendingSpeechVolume = volume
+                call.resolve(JSObject().put("queued", true).put("initializing", true))
                 return@post
             }
-            val locale = if (lang.startsWith("te")) Locale("te", "IN") else Locale("en", "IN")
-            tts?.language = locale
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "surakshak_utt_${System.currentTimeMillis()}")
-            call.resolve(JSObject().put("queued", result == TextToSpeech.SUCCESS))
+            val locale = resolveTtsLocale(lang)
+            val langStatus = tts?.setLanguage(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+            val fallbackUsed = langStatus < TextToSpeech.LANG_AVAILABLE
+            if (fallbackUsed) {
+                tts?.setLanguage(Locale("en", "IN"))
+            }
+            tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.0f, 1.0f))
+            }
+            val mode = if (queueMode == "add") TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            requestTransientAudioFocus()
+            val result = tts?.speak(text, mode, params, utteranceId)
+            call.resolve(
+                JSObject()
+                    .put("queued", result == TextToSpeech.SUCCESS)
+                    .put("fallbackUsed", fallbackUsed)
+                    .put("utteranceId", utteranceId)
+            )
         }
     }
 
@@ -601,6 +712,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     fun stopSpeaking(call: PluginCall) {
         mainHandler.post {
             tts?.stop()
+            abandonTransientAudioFocus()
             call.resolve(JSObject().put("stopped", true))
         }
     }
@@ -684,6 +796,248 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         call.resolve(JSObject().put("released", true))
     }
 
+    private fun getRecordingsDir(): File {
+        val dir = File(context.filesDir, "surakshak_recordings")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    private fun isSafeRecordingPath(path: String): File? {
+        return try {
+            val dir = getRecordingsDir().canonicalFile
+            val target = File(path).canonicalFile
+            if (target.path.startsWith(dir.path + File.separator)) target else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @PluginMethod
+    fun startAudioRecording(call: PluginCall) {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            call.resolve(JSObject().put("started", false).put("error", "microphone_permission_denied"))
+            return
+        }
+        mainHandler.post {
+            try {
+                mediaRecorder?.apply {
+                    try { stop() } catch (_: Exception) {}
+                    release()
+                }
+                mediaRecorder = null
+                val recId = "rec_${System.currentTimeMillis()}"
+                val filename = "$recId.m4a"
+                val file = File(getRecordingsDir(), filename)
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                recorder.setAudioEncodingBitRate(96000)
+                recorder.setAudioSamplingRate(44100)
+                recorder.setOutputFile(file.absolutePath)
+                recorder.prepare()
+                recorder.start()
+                mediaRecorder = recorder
+                activeRecordingFile = file
+                activeRecordingId = recId
+                activeRecordingStartedAt = System.currentTimeMillis()
+                call.resolve(
+                    JSObject()
+                        .put("started", true)
+                        .put("recordingId", recId)
+                        .put("filename", filename)
+                        .put("localPath", file.absolutePath)
+                        .put("mimeType", "audio/mp4")
+                )
+            } catch (e: Exception) {
+                mediaRecorder = null
+                activeRecordingFile = null
+                call.resolve(JSObject().put("started", false).put("error", e.message ?: "recording_start_failed"))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun stopAudioRecording(call: PluginCall) {
+        mainHandler.post {
+            val file = activeRecordingFile
+            val recId = activeRecordingId
+            val startedAt = activeRecordingStartedAt
+            try {
+                mediaRecorder?.stop()
+            } catch (_: Exception) {
+                // ignore short-stop exception
+            }
+            try {
+                mediaRecorder?.release()
+            } catch (_: Exception) {}
+            mediaRecorder = null
+            activeRecordingFile = null
+            activeRecordingId = null
+            val durationMs = if (startedAt > 0L) (System.currentTimeMillis() - startedAt).coerceAtLeast(1000L) else 0L
+            val sizeBytes = if (file != null && file.exists()) file.length() else 0L
+            call.resolve(
+                JSObject()
+                    .put("stopped", true)
+                    .put("recordingId", recId ?: "")
+                    .put("filename", file?.name ?: "")
+                    .put("localPath", file?.absolutePath ?: "")
+                    .put("sizeBytes", sizeBytes)
+                    .put("durationMs", durationMs)
+                    .put("mimeType", "audio/mp4")
+            )
+        }
+    }
+
+    @PluginMethod
+    fun playAudioFile(call: PluginCall) {
+        val localPath = call.getString("localPath") ?: ""
+        val positionMs = call.getInt("positionMs") ?: 0
+        val file = isSafeRecordingPath(localPath)
+        if (file == null || !file.exists()) {
+            call.resolve(JSObject().put("playing", false).put("error", "file_not_found"))
+            return
+        }
+        mainHandler.post {
+            try {
+                mediaPlayer?.apply {
+                    try { stop() } catch (_: Exception) {}
+                    release()
+                }
+                mediaPlayer = null
+                requestTransientAudioFocus()
+                val mp = MediaPlayer().apply {
+                    setDataSource(file.absolutePath)
+                    prepare()
+                    if (positionMs > 0 && positionMs < duration) {
+                        seekTo(positionMs)
+                    }
+                    setOnCompletionListener {
+                        abandonTransientAudioFocus()
+                        notifyListeners("onAudioPlaybackState", JSObject().put("state", "completed").put("localPath", file.absolutePath))
+                    }
+                    setOnErrorListener { _, what, extra ->
+                        abandonTransientAudioFocus()
+                        notifyListeners("onAudioPlaybackState", JSObject().put("state", "error").put("code", what).put("extra", extra))
+                        true
+                    }
+                    start()
+                }
+                mediaPlayer = mp
+                notifyListeners("onAudioPlaybackState", JSObject().put("state", "playing").put("localPath", file.absolutePath).put("durationMs", mp.duration))
+                call.resolve(JSObject().put("playing", true).put("durationMs", mp.duration))
+            } catch (e: Exception) {
+                abandonTransientAudioFocus()
+                call.resolve(JSObject().put("playing", false).put("error", e.message ?: "playback_failed"))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun pauseAudioPlayback(call: PluginCall) {
+        mainHandler.post {
+            val mp = mediaPlayer
+            if (mp != null && mp.isPlaying) {
+                mp.pause()
+                abandonTransientAudioFocus()
+                notifyListeners("onAudioPlaybackState", JSObject().put("state", "paused").put("positionMs", mp.currentPosition))
+                call.resolve(JSObject().put("paused", true).put("positionMs", mp.currentPosition))
+            } else {
+                call.resolve(JSObject().put("paused", false))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun resumeAudioPlayback(call: PluginCall) {
+        mainHandler.post {
+            val mp = mediaPlayer
+            if (mp != null && !mp.isPlaying) {
+                requestTransientAudioFocus()
+                mp.start()
+                notifyListeners("onAudioPlaybackState", JSObject().put("state", "playing").put("positionMs", mp.currentPosition))
+                call.resolve(JSObject().put("playing", true).put("positionMs", mp.currentPosition))
+            } else {
+                call.resolve(JSObject().put("playing", false))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun seekAudioPlayback(call: PluginCall) {
+        val positionMs = call.getInt("positionMs") ?: 0
+        mainHandler.post {
+            val mp = mediaPlayer
+            if (mp != null) {
+                val clamped = positionMs.coerceIn(0, mp.duration.coerceAtLeast(0))
+                mp.seekTo(clamped)
+                call.resolve(JSObject().put("seeked", true).put("positionMs", clamped).put("durationMs", mp.duration))
+            } else {
+                call.resolve(JSObject().put("seeked", false))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun stopAudioPlayback(call: PluginCall) {
+        mainHandler.post {
+            mediaPlayer?.apply {
+                try { stop() } catch (_: Exception) {}
+                release()
+            }
+            mediaPlayer = null
+            abandonTransientAudioFocus()
+            notifyListeners("onAudioPlaybackState", JSObject().put("state", "stopped"))
+            call.resolve(JSObject().put("stopped", true))
+        }
+    }
+
+    @PluginMethod
+    fun getAudioPlaybackState(call: PluginCall) {
+        mainHandler.post {
+            val mp = mediaPlayer
+            call.resolve(
+                JSObject()
+                    .put("isPlaying", mp?.isPlaying ?: false)
+                    .put("positionMs", mp?.currentPosition ?: 0)
+                    .put("durationMs", mp?.duration ?: 0)
+            )
+        }
+    }
+
+    @PluginMethod
+    fun deleteAudioFile(call: PluginCall) {
+        val localPath = call.getString("localPath") ?: ""
+        val file = isSafeRecordingPath(localPath)
+        if (file == null) {
+            call.resolve(JSObject().put("deleted", false).put("error", "invalid_path"))
+            return
+        }
+        val deleted = if (file.exists()) file.delete() else true
+        call.resolve(JSObject().put("deleted", deleted))
+    }
+
+    @PluginMethod
+    fun getStorageInfo(call: PluginCall) {
+        val dir = getRecordingsDir()
+        val files = dir.listFiles()?.size ?: 0
+        call.resolve(
+            JSObject()
+                .put("recordingsDir", dir.absolutePath)
+                .put("recordingFileCount", files)
+                .put("usableSpaceBytes", context.filesDir.usableSpace)
+                .put("totalSpaceBytes", context.filesDir.totalSpace)
+        )
+    }
+
     private fun releaseAudioInternal() {
         mainHandler.post {
             tts?.stop()
@@ -694,6 +1048,13 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
             speechRecognizer = null
+            try { mediaRecorder?.stop() } catch (_: Exception) {}
+            try { mediaRecorder?.release() } catch (_: Exception) {}
+            mediaRecorder = null
+            try { mediaPlayer?.stop() } catch (_: Exception) {}
+            try { mediaPlayer?.release() } catch (_: Exception) {}
+            mediaPlayer = null
+            abandonTransientAudioFocus()
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 am.mode = AudioManager.MODE_NORMAL

@@ -6,6 +6,7 @@ import {
   type NotificationPriority,
   PRIORITY_WEIGHT,
 } from '@/services/automation/automation.engine';
+import { voiceNotificationService } from '@/services/notifications/voice-notification.service';
 
 interface PushNotificationInput {
   dedupeKey: string;
@@ -97,6 +98,41 @@ export const useAutomationStore = create<AutomationStore>((set, get) => ({
       notifications: sorted,
       seenDedupeKeys: { ...state.seenDedupeKeys, [input.dedupeKey]: nowMs },
     });
+
+    // Bridge accepted automation notifications to Voice Notification Service using the same dedupeKey
+    if (input.type === 'unsafe_zone_warning') {
+      voiceNotificationService.announceEvent('unsafe_zone_warning', {
+        dedupeKey: input.dedupeKey,
+        category: 'unsafeZone',
+        priority: item.priority,
+      });
+    } else if (input.type === 'five_min_stop_alert') {
+      voiceNotificationService.announceEvent('journey_stationary_alert', {
+        dedupeKey: input.dedupeKey,
+        category: 'safeJourney',
+        priority: 'high',
+      });
+    } else if (input.type === 'journey_started') {
+      voiceNotificationService.announceEvent('journey_started', {
+        dedupeKey: input.dedupeKey,
+        category: 'safeJourney',
+        priority: 'normal',
+      });
+    } else if (input.type === 'journey_completed') {
+      voiceNotificationService.announceEvent('journey_ended', {
+        dedupeKey: input.dedupeKey,
+        category: 'safeJourney',
+        priority: 'normal',
+      });
+    } else if (input.type === 'sos_status') {
+      voiceNotificationService.announce({
+        dedupeKey: input.dedupeKey,
+        category: 'emergency',
+        priority: item.priority === 'critical' ? 'critical' : 'high',
+        text: item.message,
+      });
+    }
+
     return item;
   },
 
