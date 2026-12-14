@@ -185,6 +185,24 @@ export interface SurakshakNativePluginInterface {
   saveSecureItem(options: { key: string; value: string }): Promise<{ saved: boolean }>;
   getSecureItem(options: { key: string }): Promise<{ value: string | null }>;
   removeSecureItem(options: { key: string }): Promise<{ removed: boolean }>;
+  fetchNearbyPlacesNative(options: {
+    latitude: number;
+    longitude: number;
+    radiusMeters?: number;
+  }): Promise<{
+    source: string;
+    rawJson?: string;
+    places?: Array<{
+      id: string;
+      name: string;
+      address: string;
+      latitude: number;
+      longitude: number;
+      category: string;
+      source: 'openstreetmap';
+    }>;
+    lastHttpStatus?: number;
+  }>;
   addListener(
     eventName: 'onNativeLocation',
     listenerFunc: (data: NativeLocationPayload) => void,

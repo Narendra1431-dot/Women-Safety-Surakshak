@@ -155,4 +155,88 @@ describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
     expect(url).toContain('origin=17.385,78.486');
     expect(url).toContain('destination=17.4,78.5');
   });
+
+  it('does not stop when Overpass returns HTTP 200 with error JSON and recovers via Photon fallback', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/nearby-help')) {
+        return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (u.includes('overpass')) {
+        return new Response(
+          JSON.stringify({ error: 'Your queries are permanently banned from overpass-api.de.' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.includes('nominatim')) {
+        return new Response('Access denied', { status: 403 });
+      }
+      if (u.includes('photon.komoot.io') && u.includes('q=hospital')) {
+        return new Response(
+          JSON.stringify({
+            features: [
+              {
+                geometry: { coordinates: [78.487, 17.386] },
+                properties: {
+                  osm_id: 991,
+                  name: 'Photon District Hospital',
+                  osm_key: 'amenity',
+                  osm_value: 'hospital',
+                  street: 'Station Road',
+                  city: 'Warangal',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ features: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const places = await fetchRealNearbyHelpPlaces(17.385, 78.486);
+    expect(places.some((p) => p.name === 'Photon District Hospital' && p.category === 'hospital')).toBe(true);
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('photon.komoot.io'))).toBe(true);
+  });
+
+  it('tries all Overpass mirrors after an HTTP 200 error payload before falling back', async () => {
+    const overpassCalls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/nearby-help')) {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      if (u.includes('overpass.kumi.systems')) {
+        overpassCalls.push('kumi');
+        return new Response(JSON.stringify({ error: 'rate limited' }), { status: 200 });
+      }
+      if (u.includes('overpass.private.coffee')) {
+        overpassCalls.push('private.coffee');
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                id: 505,
+                type: 'node',
+                lat: 17.3865,
+                lon: 78.4865,
+                tags: { amenity: 'police', name: 'Town Police Station' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const places = await fetchRealNearbyHelpPlaces(17.385, 78.486);
+    expect(overpassCalls).toEqual(['kumi', 'private.coffee']);
+    expect(places.some((p) => p.name === 'Town Police Station' && p.category === 'police')).toBe(true);
+  });
 });

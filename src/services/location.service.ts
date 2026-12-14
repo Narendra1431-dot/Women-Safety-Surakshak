@@ -3,12 +3,13 @@ import type { GpsStatus, HelpCategory, LocationData, LocationSource, NearbyPlace
 import { getDistanceKm } from '@/utils/location.utils';
 
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
 ] as const;
 const NEARBY_CLIENT_CACHE = new Map<string, { expiresAt: number; places: NearbyPlace[] }>();
 const NEARBY_SEARCH_RADIUS_METERS = 10000;
-const NEARBY_TIMEOUT_MS = 12_000;
+const NEARBY_TIMEOUT_MS = 25_000;
 
 interface OverpassElement {
   id: number;
@@ -21,6 +22,7 @@ interface OverpassElement {
 
 interface OverpassResponse {
   elements?: OverpassElement[];
+  error?: string;
 }
 
 function mapGeolocationError(err: GeolocationPositionError): { status: GpsStatus; message: string } {
@@ -433,7 +435,48 @@ export async function fetchRealNearbyHelpPlaces(
       ) {
         throw new Error(`Nearby help request failed with HTTP ${apiResponse.status}`);
       }
-      // On 404, 429, 502, 503, or HTML-200 from backend proxy, fall through to direct Overpass mirrors
+      // On 404, 429, 502, 503, or HTML-200 from backend proxy, use native Android HTTP client (real User-Agent, no CORS)
+      if (isAndroidNativeApp()) {
+        try {
+          const nativeRes = await SurakshakNative.fetchNearbyPlacesNative({
+            latitude,
+            longitude,
+            radiusMeters,
+          });
+          if (nativeRes.rawJson) {
+            const parsedJson = JSON.parse(nativeRes.rawJson) as OverpassResponse;
+            const parsedPlaces = parseOverpassElements(parsedJson.elements ?? []);
+            if (parsedPlaces.length > 0) {
+              NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: parsedPlaces });
+              return parsedPlaces;
+            }
+          }
+          if (Array.isArray(nativeRes.places) && nativeRes.places.length > 0) {
+            const mapped: NearbyPlace[] = nativeRes.places
+              .map((p) => ({
+                id: p.id,
+                name: p.name,
+                address: p.address,
+                latitude: p.latitude,
+                longitude: p.longitude,
+                isOpen: null,
+                distanceKm: Number(getDistanceKm(latitude, longitude, p.latitude, p.longitude).toFixed(2)),
+                category: p.category as HelpCategory,
+                source: 'openstreetmap' as const,
+              }))
+              .sort((a, b) => a.distanceKm - b.distanceKm);
+            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: mapped });
+            return mapped;
+          }
+          if (nativeRes.lastHttpStatus && nativeRes.lastHttpStatus !== 200) {
+            throw new Error(`Nearby help request failed with HTTP ${nativeRes.lastHttpStatus}`);
+          }
+        } catch (nativeErr) {
+          if (nativeErr instanceof Error && nativeErr.message.startsWith('Nearby help request failed')) {
+            throw nativeErr;
+          }
+        }
+      }
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Nearby help request failed')) {
         throw err;
@@ -454,14 +497,19 @@ export async function fetchRealNearbyHelpPlaces(
           lastHttpStatus = response.status;
           continue;
         }
+        const ct = response.headers?.get('content-type') ?? '';
+        if (ct.includes('text/html') || ct.includes('xml')) {
+          continue;
+        }
         const payload = (await response.json()) as OverpassResponse;
-        const overpassResults = parseOverpassElements(payload.elements ?? []);
+        if (payload.error || !Array.isArray(payload.elements)) {
+          continue;
+        }
+        const overpassResults = parseOverpassElements(payload.elements);
         if (overpassResults.length > 0) {
           NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: overpassResults });
           return overpassResults;
         }
-        lastHttpStatus = null;
-        break;
       } catch (err) {
         if (controller.signal.aborted) throw err;
       }
@@ -526,6 +574,60 @@ export async function fetchRealNearbyHelpPlaces(
       NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: sorted });
       return sorted;
     }
+
+    // Photon OSM fallback (browser-friendly CORS & no User-Agent restriction)
+    const photonSeen = new Set<string>();
+    const photonResults: NearbyPlace[] = [];
+    for (const item of [
+      { q: 'hospital', cat: 'hospital' as HelpCategory },
+      { q: 'police', cat: 'police' as HelpCategory },
+      { q: 'pharmacy', cat: 'pharmacy' as HelpCategory },
+      { q: 'supermarket', cat: 'grocery' as HelpCategory },
+      { q: 'restaurant', cat: 'restaurant' as HelpCategory },
+    ]) {
+      try {
+        const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(item.q)}&lat=${latitude}&lon=${longitude}&limit=5`;
+        const pRes = await fetch(pUrl, { signal: controller.signal });
+        if (!pRes?.ok) continue;
+        const pJson = (await pRes.json()) as {
+          features?: Array<{
+            geometry?: { coordinates?: [number, number] };
+            properties?: { osm_id?: number; name?: string; street?: string; district?: string; city?: string };
+          }>;
+        };
+        for (const f of pJson.features ?? []) {
+          const coords = f.geometry?.coordinates;
+          if (!coords || coords.length < 2) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const name = f.properties?.name?.trim() || item.q;
+          const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
+          if (photonSeen.has(dedupeKey)) continue;
+          photonSeen.add(dedupeKey);
+          const addr = [f.properties?.street, f.properties?.district, f.properties?.city].filter(Boolean).join(', ') || 'OpenStreetMap area';
+          photonResults.push({
+            id: `photon_${item.cat}_${f.properties?.osm_id ?? Math.random()}`,
+            name,
+            address: addr,
+            latitude: lat,
+            longitude: lon,
+            isOpen: null,
+            distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
+            category: item.cat,
+            source: 'openstreetmap',
+          });
+        }
+      } catch {
+        // ignore individual Photon failure
+      }
+    }
+    if (photonResults.length > 0) {
+      const sorted = photonResults.sort((a, b) => a.distanceKm - b.distanceKm);
+      NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: sorted });
+      return sorted;
+    }
+
     if (lastHttpStatus !== null) {
       throw new Error(`Nearby help request failed with HTTP ${lastHttpStatus}`);
     }

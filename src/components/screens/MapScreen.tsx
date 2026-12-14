@@ -53,6 +53,7 @@ import { isAndroidNativeApp, SurakshakNative } from '@/services/android/suraksha
 import { evaluateRouteDeviation } from '@/services/automation/automation.engine';
 import {
   buildDirectionsUrl,
+  clearNearbyHelpCache,
   type DestinationSearchResult,
   fetchRealNearbyHelpPlaces,
   fetchRouteSummary,
@@ -253,9 +254,16 @@ export function MapScreen({
           setNearbyAllPlaces(places);
           setNearbyLastUpdatedAt(Date.now());
         }
-      } catch {
+      } catch (err) {
         if (signal?.aborted) return;
-        setNearbyError('Unable to load nearby locations right now. Please try again.');
+        const msg = err instanceof Error ? err.message : '';
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setNearbyError('No internet connection. Connect to Wi-Fi or mobile data and try again.');
+        } else if (msg.includes('429')) {
+          setNearbyError('Location provider is temporarily busy (rate limited). Please try again in a moment.');
+        } else {
+          setNearbyError('Unable to load nearby locations right now. Please try again.');
+        }
       } finally {
         if (!signal?.aborted) {
           setNearbyLoading(false);
@@ -1067,7 +1075,10 @@ export function MapScreen({
             </div>
             <button
               type="button"
-              onClick={() => void loadNearbyHelp()}
+              onClick={() => {
+                clearNearbyHelpCache();
+                void loadNearbyHelp();
+              }}
               className="rounded-xl border border-shakti-purple/25 bg-white px-3 py-2 text-xs font-semibold dark:bg-[#140f24] cursor-pointer"
             >
               Refresh

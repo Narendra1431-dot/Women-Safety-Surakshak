@@ -2041,4 +2041,198 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         SurakshakKeystore.remove(context, key)
         call.resolve(JSObject().put("removed", true))
     }
+
+    @PluginMethod
+    fun fetchNearbyPlacesNative(call: PluginCall) {
+        val lat = call.getDouble("latitude")
+        val lng = call.getDouble("longitude")
+        val radiusMeters = (call.getInt("radiusMeters") ?: 10000).coerceIn(1000, 25000)
+        if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
+            call.reject("Valid latitude and longitude are required.")
+            return
+        }
+
+        Thread {
+            val ua = "SurakshakWomenSafety/1.0 (Android; emergency-nearby)"
+            val query = "[out:json][timeout:12];(" +
+                "node[\"amenity\"~\"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$\"](around:$radiusMeters,$lat,$lng);" +
+                "way[\"amenity\"~\"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$\"](around:$radiusMeters,$lat,$lng);" +
+                "node[\"shop\"](around:$radiusMeters,$lat,$lng);" +
+                "way[\"shop\"](around:$radiusMeters,$lat,$lng);" +
+                "node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng);" +
+                "node[\"railway\"~\"^(station|subway_entrance)$\"](around:$radiusMeters,$lat,$lng);" +
+                ");out center 200;"
+
+            val overpassMirrors = listOf(
+                "https://overpass.kumi.systems/api/interpreter",
+                "https://overpass.private.coffee/api/interpreter",
+                "https://overpass-api.de/api/interpreter"
+            )
+            var lastStatus = 0
+            for (endpoint in overpassMirrors) {
+                try {
+                    val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 7000
+                        readTimeout = 10000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    val body = "data=${java.net.URLEncoder.encode(query, "UTF-8")}"
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    lastStatus = conn.responseCode
+                    if (lastStatus == 200) {
+                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+                        if (text.startsWith("{")) {
+                            val json = org.json.JSONObject(text)
+                            val elements = json.optJSONArray("elements")
+                            if (!json.has("error") && elements != null && elements.length() > 0) {
+                                call.resolve(
+                                    JSObject()
+                                        .put("source", "overpass")
+                                        .put("rawJson", text)
+                                )
+                                return@Thread
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                    // try next Overpass mirror
+                }
+            }
+
+            // Nominatim fallback with real User-Agent (HTTP 200 verified)
+            val delta = (radiusMeters / 111000.0).coerceIn(0.03, 0.18)
+            val viewbox = "${lng - delta},${lat + delta},${lng + delta},${lat - delta}"
+            val categories = listOf(
+                "police" to "police",
+                "hospital" to "hospital",
+                "clinic" to "clinic",
+                "pharmacy" to "pharmacy",
+                "grocery" to "grocery",
+                "shop" to "shop",
+                "bakery" to "bakery",
+                "restaurant" to "restaurant",
+                "petrol" to "petrol_station",
+                "bus stop" to "public_transport",
+                "fire station" to "fire_station"
+            )
+            val places = JSArray()
+            val seen = mutableSetOf<String>()
+            for ((qTerm, cat) in categories) {
+                try {
+                    val u = "https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=${java.net.URLEncoder.encode(viewbox, "UTF-8")}&q=${java.net.URLEncoder.encode(qTerm, "UTF-8")}"
+                    val conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 6000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    lastStatus = conn.responseCode
+                    if (lastStatus == 200) {
+                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+                        if (text.startsWith("[")) {
+                            val arr = org.json.JSONArray(text)
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val pLat = item.optString("lat").toDoubleOrNull() ?: continue
+                                val pLng = item.optString("lon").toDoubleOrNull() ?: continue
+                                val disp = item.optString("display_name", "")
+                                val parts = disp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                                val name = parts.firstOrNull() ?: qTerm
+                                val dedupe = "$cat:${name.lowercase()}:${"%.4f".format(pLat)}:${"%.4f".format(pLng)}"
+                                if (!seen.add(dedupe)) continue
+                                val addr = if (parts.size > 1) parts.drop(1).take(3).joinToString(", ") else "OpenStreetMap verified area"
+                                places.put(
+                                    JSObject()
+                                        .put("id", "nom_${cat}_${item.optLong("place_id", i.toLong())}")
+                                        .put("name", name)
+                                        .put("address", addr)
+                                        .put("latitude", pLat)
+                                        .put("longitude", pLng)
+                                        .put("category", cat)
+                                        .put("source", "openstreetmap")
+                                )
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                    // continue with remaining categories
+                }
+            }
+
+            if (places.length() > 0) {
+                call.resolve(JSObject().put("source", "nominatim").put("places", places))
+                return@Thread
+            }
+
+            // Photon OSM fallback
+            for ((qTerm, cat) in listOf("hospital" to "hospital", "police" to "police", "pharmacy" to "pharmacy", "supermarket" to "grocery", "restaurant" to "restaurant")) {
+                try {
+                    val u = "https://photon.komoot.io/api/?q=${java.net.URLEncoder.encode(qTerm, "UTF-8")}&lat=$lat&lon=$lng&limit=6"
+                    val conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 6000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    lastStatus = conn.responseCode
+                    if (lastStatus == 200) {
+                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+                        if (text.startsWith("{")) {
+                            val features = org.json.JSONObject(text).optJSONArray("features")
+                            if (features != null) {
+                                for (i in 0 until features.length()) {
+                                    val feat = features.optJSONObject(i) ?: continue
+                                    val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                                    val pLng = coords.optDouble(0, Double.NaN)
+                                    val pLat = coords.optDouble(1, Double.NaN)
+                                    if (pLat.isNaN() || pLng.isNaN()) continue
+                                    val props = feat.optJSONObject("properties")
+                                    val name = props?.optString("name")?.takeIf { it.isNotBlank() } ?: qTerm
+                                    val dedupe = "$cat:${name.lowercase()}:${"%.4f".format(pLat)}:${"%.4f".format(pLng)}"
+                                    if (!seen.add(dedupe)) continue
+                                    val addrParts = listOfNotNull(
+                                        props?.optString("street")?.takeIf { it.isNotBlank() },
+                                        props?.optString("district")?.takeIf { it.isNotBlank() },
+                                        props?.optString("city")?.takeIf { it.isNotBlank() }
+                                    )
+                                    places.put(
+                                        JSObject()
+                                            .put("id", "photon_${cat}_${props?.optLong("osm_id", i.toLong()) ?: i.toLong()}")
+                                            .put("name", name)
+                                            .put("address", if (addrParts.isNotEmpty()) addrParts.joinToString(", ") else "OpenStreetMap area")
+                                            .put("latitude", pLat)
+                                            .put("longitude", pLng)
+                                            .put("category", cat)
+                                            .put("source", "openstreetmap")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+
+            if (places.length() > 0) {
+                call.resolve(JSObject().put("source", "photon").put("places", places))
+                return@Thread
+            }
+
+            call.resolve(
+                JSObject()
+                    .put("source", "none")
+                    .put("places", JSArray())
+                    .put("lastHttpStatus", lastStatus)
+            )
+        }.start()
+    }
 }
