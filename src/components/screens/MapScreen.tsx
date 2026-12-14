@@ -789,9 +789,36 @@ export function MapScreen({
                   >
                     {renderCategoryIcon(place.category, 'h-3.5 w-3.5')}
                   </span>
+                  {isSelected && (
+                    <span className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xl border border-shakti-purple/50 bg-[#140f24]/95 px-2.5 py-1 text-[10px] font-bold text-white shadow-lg">
+                      {place.name} · {formatDistanceLabel(place.distanceKm)}
+                    </span>
+                  )}
                 </button>
               );
             })}
+        </div>
+
+        {/* Floating GPS Status Pill (bottom-left of map, matching reference) */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-[#140f24]/90 px-3 py-1 text-[11px] font-semibold text-white shadow-lg backdrop-blur-sm">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              currentLocation
+                ? 'bg-emerald-400'
+                : gpsStatus === 'permission_denied' || gpsStatus === 'disabled'
+                  ? 'bg-error-red'
+                  : 'bg-amber-400 animate-pulse'
+            }`}
+          />
+          <span>
+            {currentLocation
+              ? refreshingGps
+                ? 'Updating current location'
+                : 'Using your current GPS'
+              : gpsStatus === 'permission_denied'
+                ? 'Requesting location permission'
+                : 'GPS location unavailable'}
+          </span>
         </div>
 
         {/* Zoom, Rotate, Compass & Fullscreen Controls */}
@@ -1047,42 +1074,48 @@ export function MapScreen({
             </button>
           </div>
 
-          <div className="flex items-center justify-between text-xs font-bold text-ink dark:text-off-white">
-            <span>Nearby Places (All Categories)</span>
-            <span className="rounded-full bg-shakti-purple/15 px-2.5 py-0.5 text-[11px] text-shakti-purple dark:text-purple-300">
-              {nearbyPlaces.length}
-            </span>
-          </div>
+          <div className="rounded-3xl border border-shakti-purple/25 bg-white p-3.5 shadow-lg dark:bg-[#160f2b]">
+            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-shakti-purple/35" />
+            <div className="flex items-center justify-between text-xs font-bold text-ink dark:text-off-white">
+              <span>Nearby Places (All Categories)</span>
+              <span className="text-[11px] font-semibold text-shakti-purple dark:text-purple-300">
+                {nearbyPlaces.length} results within {nearbyRadiusMeters / 1000} km
+              </span>
+            </div>
 
-          <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap">
-            <button
-              type="button"
-              onClick={() => setHelpCategory('all')}
-              className={`inline-flex shrink-0 min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                helpCategory === 'all'
-                  ? 'bg-shakti-purple text-white'
-                  : 'bg-white text-stone border border-shakti-purple/20 dark:bg-[#140f24] dark:text-purple-200/80'
-              }`}
-            >
-              All
-            </button>
-            {HELP_CATEGORIES.map((cat) => (
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
               <button
-                key={cat}
                 type="button"
-                onClick={() => setHelpCategory(cat)}
-                className={`inline-flex shrink-0 min-h-9 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  helpCategory === cat
-                    ? 'bg-shakti-purple text-white'
-                    : 'bg-white text-stone border border-shakti-purple/20 dark:bg-[#140f24] dark:text-purple-200/80'
+                onClick={() => setHelpCategory('all')}
+                className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${
+                  helpCategory === 'all'
+                    ? 'bg-gradient-to-r from-shakti-purple to-indigo-600 text-white shadow'
+                    : 'bg-off-white text-stone border border-shakti-purple/20 dark:bg-[#1f163b] dark:text-purple-200/85'
                 }`}
               >
-                <span style={{ color: helpCategory === cat ? '#ffffff' : HELP_CATEGORY_COLORS[cat] }}>
-                  {renderCategoryIcon(cat, 'h-3.5 w-3.5')}
-                </span>
-                {t(HELP_CATEGORY_LABEL_KEY[cat])}
+                All
               </button>
-            ))}
+              {HELP_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setHelpCategory(cat)}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                    helpCategory === cat
+                      ? 'bg-gradient-to-r from-shakti-purple to-indigo-600 text-white shadow'
+                      : 'bg-off-white text-stone border border-shakti-purple/20 dark:bg-[#1f163b] dark:text-purple-200/85'
+                  }`}
+                >
+                  <span
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-white"
+                    style={{ backgroundColor: HELP_CATEGORY_COLORS[cat] }}
+                  >
+                    {renderCategoryIcon(cat, 'h-3 w-3')}
+                  </span>
+                  <span className="truncate">{t(HELP_CATEGORY_LABEL_KEY[cat])}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           {!currentLocation ? (
@@ -1151,14 +1184,26 @@ export function MapScreen({
                   className="rounded-2xl border border-shakti-purple/40 bg-shakti-purple/10 p-4 dark:bg-[#1b1330]"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-extrabold text-ink dark:text-off-white">
-                        {selectedPlace.name}
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-semibold text-shakti-purple dark:text-purple-300">
-                        {selectedPlace.category ? t(HELP_CATEGORY_LABEL_KEY[selectedPlace.category]) : ''} ·{' '}
-                        {formatDistanceLabel(selectedPlace.distanceKm)}
-                      </p>
+                    <div className="flex items-center gap-3">
+                      <span
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white shadow"
+                        style={{
+                          backgroundColor: selectedPlace.category
+                            ? HELP_CATEGORY_COLORS[selectedPlace.category]
+                            : '#722ED1',
+                        }}
+                      >
+                        {renderCategoryIcon(selectedPlace.category, 'h-5 w-5')}
+                      </span>
+                      <div>
+                        <p className="text-sm font-extrabold text-ink dark:text-off-white">
+                          {selectedPlace.name}
+                        </p>
+                        <p className="mt-0.5 text-[11px] font-semibold text-shakti-purple dark:text-purple-300">
+                          {selectedPlace.category ? t(HELP_CATEGORY_LABEL_KEY[selectedPlace.category]) : ''} ·{' '}
+                          {formatDistanceLabel(selectedPlace.distanceKm)}
+                        </p>
+                      </div>
                     </div>
                     <button
                       type="button"
