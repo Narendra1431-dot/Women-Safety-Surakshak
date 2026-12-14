@@ -21,6 +21,7 @@ export interface EmergencyContact {
   phone: string;
   relationship: string;
   isPredefined: boolean;
+  isPrimary?: boolean;
   order: number;
 }
 

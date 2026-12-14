@@ -10,6 +10,7 @@ interface UserStore {
   setEmergencyContacts: (contacts: EmergencyContact[]) => void;
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id' | 'isPredefined' | 'order'>) => void;
   updateEmergencyContact: (id: string, patch: Partial<EmergencyContact>) => void;
+  setPrimaryContact: (id: string) => void;
   removeEmergencyContact: (id: string) => void;
   setLoadingProfile: (loading: boolean) => void;
   reset: () => void;
@@ -39,13 +40,19 @@ export const useUserStore = create<UserStore>((set, get) => ({
   },
   addEmergencyContact: (contact): void => {
     const existing = get().emergencyContacts;
+    const hasPrimary = existing.some((c) => !c.isPredefined && c.isPrimary);
+    const shouldBePrimary = contact.isPrimary ?? !hasPrimary;
+    const baseList = shouldBePrimary
+      ? existing.map((c) => (c.isPredefined ? c : { ...c, isPrimary: false }))
+      : existing;
     const next: EmergencyContact = {
       ...contact,
       id: `contact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       isPredefined: false,
-      order: existing.length + 7,
+      isPrimary: shouldBePrimary,
+      order: baseList.length + 7,
     };
-    const updated = [...existing, next];
+    const updated = [...baseList, next];
     persistContacts(updated);
     set({ emergencyContacts: updated });
   },
@@ -54,8 +61,26 @@ export const useUserStore = create<UserStore>((set, get) => ({
     persistContacts(updated);
     set({ emergencyContacts: updated });
   },
+  setPrimaryContact: (id): void => {
+    const updated = get().emergencyContacts.map((c) =>
+      c.isPredefined ? c : { ...c, isPrimary: c.id === id },
+    );
+    persistContacts(updated);
+    set({ emergencyContacts: updated });
+  },
   removeEmergencyContact: (id): void => {
-    const updated = get().emergencyContacts.filter((c) => c.id !== id || c.isPredefined);
+    const filtered = get().emergencyContacts.filter((c) => c.id !== id || c.isPredefined);
+    const hasPrimary = filtered.some((c) => !c.isPredefined && c.isPrimary);
+    let reassigned = false;
+    const updated = hasPrimary
+      ? filtered
+      : filtered.map((c) => {
+          if (!c.isPredefined && !reassigned) {
+            reassigned = true;
+            return { ...c, isPrimary: true };
+          }
+          return c;
+        });
     persistContacts(updated);
     set({ emergencyContacts: updated });
   },

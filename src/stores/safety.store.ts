@@ -10,8 +10,14 @@ import type {
   EvidenceRecordingRecord,
   SMSAlertRecord,
   SMSAlertType,
+  SMSDeliveryStatus,
 } from '@/types/emergency.types';
-import type { IncidentReport, UnsafeArea, UnsafeAreaCategory } from '@/types/location.types';
+import type {
+  IncidentReport,
+  IncidentStatus,
+  UnsafeArea,
+  UnsafeAreaCategory,
+} from '@/types/location.types';
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -59,7 +65,18 @@ interface SafetyStore {
     contactsFailed: string[],
     locationUrl: string,
     messagePreview?: string,
+    options?: {
+      status?: SMSDeliveryStatus;
+      recipientPhones?: string[];
+      failureReason?: string;
+    },
   ) => SMSAlertRecord;
+  updateSmsAlertStatus: (
+    id: string,
+    status: SMSDeliveryStatus,
+    failureReason?: string,
+    incrementRetry?: boolean,
+  ) => void;
   clearSmsHistory: () => void;
 
   addRecording: (rec: Omit<EvidenceRecordingRecord, 'id' | 'createdAt'>) => EvidenceRecordingRecord;
@@ -82,7 +99,27 @@ interface SafetyStore {
   }) => UnsafeArea;
   voteUnsafeArea: (areaId: string, voterId: string, direction: 'up' | 'down') => void;
 
-  submitIncidentReport: (report: Omit<IncidentReport, 'id' | 'createdAt'>) => IncidentReport;
+  submitIncidentReport: (
+    report: Omit<IncidentReport, 'id' | 'createdAt' | 'incidentCode' | 'updatedAt'>,
+  ) => IncidentReport;
+  updateIncidentReport: (
+    id: string,
+    userId: string,
+    patch: Partial<
+      Pick<
+        IncidentReport,
+        'title' | 'description' | 'category' | 'incidentAt' | 'isAnonymous' | 'status' | 'uploadProgress' | 'syncError'
+      >
+    >,
+  ) => boolean;
+  deleteIncidentReport: (id: string, userId: string) => boolean;
+  setIncidentStatus: (
+    id: string,
+    status: IncidentStatus,
+    uploadProgress?: number,
+    syncError?: string | null,
+  ) => void;
+  syncPendingIncidents: (userId: string) => Promise<{ synced: number; failed: number }>;
 
   setPreference: (
     key:
@@ -137,13 +174,17 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   checkInMissedCount: 0,
   checkInContactIds: [],
 
-  logSmsAlert: (type, contactsSent, contactsFailed, locationUrl, messagePreview) => {
+  logSmsAlert: (type, contactsSent, contactsFailed, locationUrl, messagePreview, options) => {
     const record: SMSAlertRecord = {
       id: `sms_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: Date.now(),
       contactsSent,
       contactsFailed,
+      recipientPhones: options?.recipientPhones,
       type,
+      status: options?.status ?? 'draft_requested',
+      failureReason: options?.failureReason,
+      retryCount: 0,
       locationUrl,
       messagePreview,
     };
@@ -151,6 +192,21 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     writeJson(STORAGE_KEYS.SMS_HISTORY, next);
     set({ smsHistory: next });
     return record;
+  },
+
+  updateSmsAlertStatus: (id, status, failureReason, incrementRetry = false) => {
+    const next = get().smsHistory.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            status,
+            failureReason: failureReason ?? item.failureReason,
+            retryCount: incrementRetry ? (item.retryCount ?? 0) + 1 : item.retryCount,
+          }
+        : item,
+    );
+    writeJson(STORAGE_KEYS.SMS_HISTORY, next);
+    set({ smsHistory: next });
   },
 
   clearSmsHistory: () => {
@@ -255,15 +311,106 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   },
 
   submitIncidentReport: (report) => {
+    const now = Date.now();
+    const dateStamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
+    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     const created: IncidentReport = {
       ...report,
-      id: `inc_${Date.now()}`,
-      createdAt: Date.now(),
+      id: `inc_${now}_${suffix.toLowerCase()}`,
+      incidentCode: `SRK-INC-${dateStamp}-${suffix}`,
+      status: report.status ?? (isOffline ? 'queued_offline' : 'submitted'),
+      incidentAt: report.incidentAt ?? now,
+      createdAt: now,
+      updatedAt: now,
+      photos: report.photos ?? [],
+      uploadProgress: report.uploadProgress ?? (isOffline ? 0 : 100),
+      syncError: null,
     };
     const next = [created, ...get().incidentReports];
     writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
     set({ incidentReports: next });
     return created;
+  },
+
+  updateIncidentReport: (id, userId, patch) => {
+    const target = get().incidentReports.find((r) => r.id === id);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === id
+        ? {
+            ...r,
+            ...patch,
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  deleteIncidentReport: (id, userId) => {
+    const target = get().incidentReports.find((r) => r.id === id);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.filter((r) => r.id !== id);
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  setIncidentStatus: (id, status, uploadProgress, syncError = null) => {
+    const next = get().incidentReports.map((r) =>
+      r.id === id
+        ? {
+            ...r,
+            status,
+            uploadProgress: uploadProgress ?? r.uploadProgress,
+            syncError,
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+  },
+
+  syncPendingIncidents: async (userId) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { synced: 0, failed: 0 };
+    }
+    const pending = get().incidentReports.filter(
+      (r) => r.reportedBy === userId && (r.status === 'queued_offline' || r.status === 'submitted'),
+    );
+    let synced = 0;
+    let failed = 0;
+    for (const report of pending) {
+      try {
+        get().setIncidentStatus(report.id, report.status ?? 'submitted', 50, null);
+        const res = await fetch('/api/incidents', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userId,
+          },
+          body: JSON.stringify(report),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        get().setIncidentStatus(report.id, 'synced', 100, null);
+        synced += 1;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Network error';
+        get().setIncidentStatus(report.id, 'queued_offline', 0, reason);
+        failed += 1;
+      }
+    }
+    return { synced, failed };
   },
 
   setPreference: (key, value) => {

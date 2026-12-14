@@ -1,4 +1,17 @@
-export type SOSTriggerMethod = 'button' | 'shake' | 'volume' | 'suspicious_follow';
+export type SOSTriggerMethod = 'button' | 'shake' | 'volume' | 'suspicious_follow' | 'long_press';
+export type SOSActivationGesture = 'triple_tap' | 'long_press' | 'instant';
+
+export type SMSDeliveryStatus =
+  | 'draft_requested'
+  | 'handoff_opened'
+  | 'queued'
+  | 'provider_accepted'
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'unknown';
+
+export type SOSEventStatus = 'triggered' | 'cancelled' | 'dispatched' | 'failed';
 
 export interface SOSState {
   isActive: boolean;
@@ -27,9 +40,28 @@ export interface SMSAlertRecord {
   timestamp: number;
   contactsSent: string[];
   contactsFailed: string[];
+  recipientPhones?: string[];
   type: SMSAlertType;
+  status?: SMSDeliveryStatus;
+  failureReason?: string;
+  retryCount?: number;
   locationUrl: string;
   messagePreview?: string;
+}
+
+export interface SOSEventRecord {
+  id: string;
+  timestamp: number;
+  triggerMethod: SOSTriggerMethod;
+  status: SOSEventStatus;
+  locationUrl: string;
+  gpsStatus: string;
+  primaryContactPhone?: string;
+  recipientCount: number;
+  smsStatus: SMSDeliveryStatus;
+  smsRecordId?: string;
+  serverSynced?: boolean;
+  error?: string;
 }
 
 export interface EmergencyContactFormValues {

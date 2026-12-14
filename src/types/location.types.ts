@@ -108,15 +108,40 @@ export interface UnsafeArea {
   createdAt: Timestamp;
 }
 
+export type IncidentStatus =
+  | 'draft'
+  | 'queued_offline'
+  | 'submitted'
+  | 'synced'
+  | 'under_review'
+  | 'acknowledged'
+  | 'closed';
+
+export interface IncidentEvidencePhoto {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface IncidentReport {
   id: string;
+  incidentCode?: string;
   reportedBy: string;
   title: string;
   description: string;
   category: UnsafeAreaCategory;
   latitude: number | null;
   longitude: number | null;
+  accuracy?: number | null;
   locationLabel: string;
   isAnonymous: boolean;
+  status?: IncidentStatus;
+  incidentAt?: number;
   createdAt: number;
+  updatedAt?: number;
+  photos?: IncidentEvidencePhoto[];
+  uploadProgress?: number;
+  syncError?: string | null;
 }

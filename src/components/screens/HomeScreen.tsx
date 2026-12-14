@@ -4,36 +4,45 @@ import {
   Calculator,
   CheckCircle2,
   FileWarning,
+  History,
   Lock,
   MapPin,
+  MessageSquare,
   Mic,
   Navigation,
   Phone,
   PhoneCall,
+  RefreshCw,
   ShieldCheck,
   Timer,
   Users,
   Volume2,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SOSButton } from '@/components/features/sos/SOSButton';
-import { ACTION_COLORS, COLORS } from '@/constants/colors';
-import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
+import { ACTION_COLORS } from '@/constants/colors';
+import { PREDEFINED_EMERGENCY_NUMBERS, PRIMARY_EMERGENCY_NUMBER } from '@/constants/emergency-numbers';
 import type { AppRoute } from '@/constants/routes';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useSOSStore } from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
-import { formatEta } from '@/utils/date.utils';
+import type { SOSActivationGesture } from '@/types/emergency.types';
+import { formatEta, formatTimestamp } from '@/utils/date.utils';
 import { placeCall } from '@/utils/phone.utils';
+import { openSmsComposer } from '@/utils/sms.utils';
 
 interface HomeScreenProps {
   tapCount: number;
   onSosTap: () => void;
   onSosInstant: () => void;
+  onSosLongPress?: () => void;
+  onRetryLastSos?: () => void;
   onOpenFakeCall: () => void;
   onToggleSiren: () => void;
   onNavigate: (route: AppRoute) => void;
@@ -45,6 +54,8 @@ export function HomeScreen({
   tapCount,
   onSosTap,
   onSosInstant,
+  onSosLongPress,
+  onRetryLastSos,
   onOpenFakeCall,
   onToggleSiren,
   onNavigate,
@@ -58,10 +69,15 @@ export function HomeScreen({
   const isSosActive = useSOSStore((s) => s.isActive);
   const lastOutcome = useSOSStore((s) => s.lastOutcome);
   const setLastOutcome = useSOSStore((s) => s.setLastOutcome);
+  const activationGesture = useSOSStore((s) => s.activationGesture);
+  const setActivationGesture = useSOSStore((s) => s.setActivationGesture);
+  const cooldownUntil = useSOSStore((s) => s.cooldownUntil);
+  const sosEvents = useSOSStore((s) => s.sosEvents);
 
   const isLiveLocationActive = useLocationStore((s) => s.isLiveLocationActive);
   const isSafeJourneyActive = useLocationStore((s) => s.isSafeJourneyActive);
   const safeJourneyDestination = useLocationStore((s) => s.safeJourneyDestination);
+  const gpsStatus = useLocationStore((s) => s.gpsStatus);
   const requestNearbyHelp = useLocationStore((s) => s.requestNearbyHelp);
 
   const checkInActive = useSafetyStore((s) => s.checkInActive);
@@ -70,6 +86,30 @@ export function HomeScreen({
 
   const [trackingModalOpen, setTrackingModalOpen] = useState(false);
   const [guestPromptOpen, setGuestPromptOpen] = useState(false);
+  const [sosHistoryOpen, setSosHistoryOpen] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const handleOnline = (): void => setIsOnline(true);
+    const handleOffline = (): void => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cooldownUntil || cooldownUntil <= Date.now()) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [cooldownUntil]);
+
+  const isCooldownLocked = Boolean(cooldownUntil && now < cooldownUntil);
 
   const handleProtectedAction = (fn: () => void): void => {
     if (isGuest) {
@@ -193,6 +233,43 @@ export function HomeScreen({
         </button>
       </div>
 
+      {/* Network & Permission Status Strip */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+            isOnline
+              ? 'bg-forest-green/10 text-forest-green'
+              : 'bg-error-red/10 text-error-red'
+          }`}
+        >
+          {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+          {isOnline ? 'Online' : 'Offline'}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+            gpsStatus === 'active'
+              ? 'bg-forest-green/10 text-forest-green'
+              : gpsStatus === 'permission_denied' || gpsStatus === 'disabled'
+                ? 'bg-error-red/10 text-error-red'
+                : 'bg-saffron/15 text-saffron'
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5" />
+          GPS: {gpsStatus.replace('_', ' ')}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+            isSosActive
+              ? 'bg-error-red text-white'
+              : isCooldownLocked
+                ? 'bg-saffron/15 text-saffron'
+                : 'bg-stone/10 text-stone dark:text-dark-text-secondary'
+          }`}
+        >
+          {isSosActive ? 'SOS ACTIVE' : isCooldownLocked ? 'SOS Cooldown' : 'SOS Ready'}
+        </span>
+      </div>
+
       {/* Shield Status Card */}
       <div
         className={`rounded-2xl border p-4 shadow-xs ${
@@ -245,27 +322,68 @@ export function HomeScreen({
           role="status"
           className="flex items-start justify-between gap-3 rounded-2xl border border-primary-red/40 bg-primary-red/10 p-4"
         >
-          <div className="flex items-start gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
             <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-primary-red" />
-            <div>
-              <p className="text-sm font-bold text-ink dark:text-off-white">
-                {t('home.sosResultTitle')}
-              </p>
-              <p className="text-xs text-stone dark:text-dark-text-secondary">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-bold text-ink dark:text-off-white">
+                  {t('home.sosResultTitle')}
+                </p>
+                {lastOutcome.smsStatus && (
+                  <span className="rounded-md bg-primary-red/15 px-2 py-0.5 text-[10px] font-bold uppercase text-primary-red">
+                    SMS: {lastOutcome.smsStatus.replace('_', ' ')}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
                 {lastOutcome.error === 'no_contacts'
                   ? t('home.sosResultNoContacts')
-                  : lastOutcome.failed > 0
-                    ? t('home.sosResultPartial', {
-                        sent: lastOutcome.sent,
-                        failed: lastOutcome.failed,
-                      })
-                    : t('home.sosResultSent', { count: lastOutcome.sent })}
+                  : lastOutcome.error === 'duplicate_blocked'
+                    ? 'Duplicate SOS trigger prevented during cooldown.'
+                    : 'Browser SMS handoff opens a message draft in your messaging app. It does not auto-send or confirm carrier delivery.'}
               </p>
               {lastOutcome.message && (
-                <p className="mt-1.5 rounded-lg bg-white/70 p-2 font-mono text-[11px] text-ink dark:bg-black/30 dark:text-off-white">
+                <p className="mt-1.5 whitespace-pre-line rounded-lg bg-white/70 p-2 font-mono text-[11px] text-ink dark:bg-black/30 dark:text-off-white">
                   {lastOutcome.message}
                 </p>
               )}
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {userContacts.length > 0 && lastOutcome.message && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openSmsComposer(
+                        userContacts.map((c) => c.phone),
+                        lastOutcome.message ?? '',
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-shakti-purple px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Open SMS Draft
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void placeCall(lastOutcome.primaryContactPhone || PRIMARY_EMERGENCY_NUMBER)
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary-red px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                >
+                  <PhoneCall className="h-3.5 w-3.5" />
+                  Call {lastOutcome.primaryContactName || PRIMARY_EMERGENCY_NUMBER}
+                </button>
+                {onRetryLastSos && lastOutcome.error !== 'no_contacts' && (
+                  <button
+                    type="button"
+                    onClick={onRetryLastSos}
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone/30 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink dark:bg-charcoal dark:text-off-white cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Sync
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           <button
@@ -303,16 +421,81 @@ export function HomeScreen({
       )}
 
       {/* SOS Hero Area */}
-      <div className="flex flex-col items-center rounded-3xl border border-stone/10 bg-white py-8 shadow-xs dark:border-dark-border dark:bg-charcoal">
+      <div className="flex flex-col items-center rounded-3xl border border-stone/10 bg-white py-7 px-4 shadow-xs dark:border-dark-border dark:bg-charcoal">
         <SOSButton
           tapCount={tapCount}
           onTap={onSosTap}
           onInstantTrigger={onSosInstant}
+          onLongPressTrigger={onSosLongPress}
           isActive={isSosActive}
+          isLocked={isCooldownLocked}
+          gesture={activationGesture}
         />
         <p className="mt-3 text-xs font-medium text-stone dark:text-dark-text-secondary">
-          {tapInstruction}
+          {activationGesture === 'long_press'
+            ? 'Press and hold SOS for 1.2 seconds to activate'
+            : activationGesture === 'instant'
+              ? 'Single tap activates SOS countdown immediately'
+              : tapInstruction}
         </p>
+
+        {/* Configurable Activation Gesture */}
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+          {(
+            [
+              { id: 'triple_tap', label: '3× Tap' },
+              { id: 'long_press', label: 'Hold 1.2s' },
+              { id: 'instant', label: '1× Instant' },
+            ] as Array<{ id: SOSActivationGesture; label: string }>
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setActivationGesture(opt.id)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                activationGesture === opt.id
+                  ? 'bg-shakti-purple text-white'
+                  : 'bg-off-white text-stone hover:text-ink dark:bg-near-black dark:text-dark-text-secondary'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {sosEvents.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setSosHistoryOpen((v) => !v)}
+            className="mt-3 inline-flex items-center gap-1 text-[11px] font-semibold text-shakti-purple hover:underline cursor-pointer"
+          >
+            <History className="h-3.5 w-3.5" />
+            {sosHistoryOpen ? 'Hide SOS Event History' : `SOS Event History (${sosEvents.length})`}
+          </button>
+        )}
+
+        {sosHistoryOpen && sosEvents.length > 0 && (
+          <div className="mt-3 w-full space-y-2 border-t border-stone/10 pt-3 dark:border-dark-border">
+            {sosEvents.slice(0, 5).map((ev) => (
+              <div
+                key={ev.id}
+                className="flex items-center justify-between rounded-xl bg-off-white px-3 py-2 text-[11px] dark:bg-near-black"
+              >
+                <div>
+                  <p className="font-bold text-ink dark:text-off-white">
+                    {ev.status.toUpperCase()} • {ev.triggerMethod.replace('_', ' ')}
+                  </p>
+                  <p className="text-stone dark:text-dark-text-secondary">
+                    {formatTimestamp(new Date(ev.timestamp))} • SMS: {ev.smsStatus.replace('_', ' ')}
+                  </p>
+                </div>
+                <span className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] text-stone dark:bg-charcoal">
+                  {ev.serverSynced ? 'Synced' : 'Local'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Guest Banner */}

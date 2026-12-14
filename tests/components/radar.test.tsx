@@ -21,6 +21,7 @@ import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useRadarStore } from '@/stores/radar.store';
 import { useSafetyStore } from '@/stores/safety.store';
+import { useUserStore } from '@/stores/user.store';
 import type { MeshPacketEnvelope } from '@/types/radar.types';
 
 function makePacket(overrides: Partial<MeshPacketEnvelope> = {}): MeshPacketEnvelope {
@@ -150,6 +151,13 @@ describe('Hybrid Mesh Emergency Radar', () => {
     });
 
     // 3. Switch online with contacts => Delivered & SMS history updated
+    act(() => {
+      useUserStore.getState().addEmergencyContact({
+        name: 'Test Guardian',
+        phone: '+919811111111',
+        relationship: 'Guardian',
+      });
+    });
     onLineSpy.mockReturnValue(true);
     const beforeSms = useSafetyStore.getState().smsHistory.length;
     fireEvent.click(screen.getByRole('button', { name: 'SEND EMERGENCY ALERT' }));

@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import { z } from 'zod';
 
 interface NearbyPlaceDto {
   id: string;
@@ -290,11 +291,99 @@ async function fetchFromNominatim(lat: number, lng: number): Promise<NearbyPlace
   }
 }
 
-async function startServer(): Promise<void> {
-  const app = express();
-  app.use(express.json());
+const sosEventSchema = z.object({
+  id: z.string().min(1).max(100),
+  timestamp: z.number().finite(),
+  triggerMethod: z.enum(['button', 'shake', 'volume', 'suspicious_follow', 'long_press']),
+  status: z.enum(['triggered', 'cancelled', 'dispatched', 'failed']),
+  locationUrl: z.string().max(500),
+  gpsStatus: z.string().max(64),
+  primaryContactPhone: z.string().max(32).optional(),
+  recipientCount: z.number().int().min(0).max(50),
+  smsStatus: z.enum([
+    'draft_requested',
+    'handoff_opened',
+    'queued',
+    'provider_accepted',
+    'sent',
+    'delivered',
+    'failed',
+    'unknown',
+  ]),
+});
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+const incidentPhotoSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(160),
+  sizeBytes: z.number().int().min(1).max(3 * 1024 * 1024),
+  mimeType: z.string().regex(/^image\/(jpeg|png|webp|gif)$/i),
+  dataUrl: z.string().max(4 * 1024 * 1024),
+});
+
+const incidentCreateSchema = z.object({
+  id: z.string().min(1).max(100),
+  incidentCode: z.string().min(1).max(64).optional(),
+  reportedBy: z.string().min(1).max(100),
+  title: z.string().trim().min(3).max(100),
+  description: z.string().trim().min(10).max(1000),
+  category: z.enum(['poorly_lit', 'isolated', 'harassment_reported', 'other']),
+  latitude: z.number().min(-90).max(90).nullable(),
+  longitude: z.number().min(-180).max(180).nullable(),
+  accuracy: z.number().min(0).max(100000).nullable().optional(),
+  locationLabel: z.string().max(200),
+  isAnonymous: z.boolean(),
+  incidentAt: z.number().finite().optional(),
+  createdAt: z.number().finite(),
+  photos: z.array(incidentPhotoSchema).max(5).optional(),
+});
+
+const incidentPatchSchema = z.object({
+  title: z.string().trim().min(3).max(100).optional(),
+  description: z.string().trim().min(10).max(1000).optional(),
+  category: z.enum(['poorly_lit', 'isolated', 'harassment_reported', 'other']).optional(),
+  isAnonymous: z.boolean().optional(),
+  incidentAt: z.number().finite().optional(),
+});
+
+interface StoredIncident extends z.infer<typeof incidentCreateSchema> {
+  status: 'synced' | 'under_review' | 'acknowledged' | 'closed';
+  updatedAt: number;
+}
+
+interface StoredSosEvent extends z.infer<typeof sosEventSchema> {
+  userId: string;
+  receivedAt: number;
+}
+
+export function createApiRouter(): express.Router {
+  const router = express.Router();
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const sosEventsStore: StoredSosEvent[] = [];
+  const incidentsStore = new Map<string, StoredIncident>();
+
+  // Security headers + per-IP rate limiting for /api/*
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = rateBuckets.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      next();
+      return;
+    }
+    bucket.count += 1;
+    if (bucket.count > 120) {
+      res.status(429).json({ error: 'Too many requests. Please slow down.' });
+      return;
+    }
+    next();
+  });
+
+  router.get('/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
       projectNumber: process.env.GOOGLE_CLOUD_PROJECT_NUMBER ?? null,
@@ -302,7 +391,126 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/nearby-help', async (req: Request, res: Response) => {
+  router.get('/sos/events', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const items = sosEventsStore.filter((e) => e.userId === userId).slice(0, 50);
+    res.json({ events: items });
+  });
+
+  router.post('/sos/events', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const parsed = sosEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid SOS event payload.', issues: parsed.error.issues });
+      return;
+    }
+    const existing = sosEventsStore.find((e) => e.id === parsed.data.id && e.userId === userId);
+    if (existing) {
+      res.status(200).json({ event: existing, deduplicated: true });
+      return;
+    }
+    const stored: StoredSosEvent = {
+      ...parsed.data,
+      userId,
+      receivedAt: Date.now(),
+    };
+    sosEventsStore.unshift(stored);
+    res.status(201).json({ event: stored, deduplicated: false });
+  });
+
+  router.get('/incidents', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const items = Array.from(incidentsStore.values())
+      .filter((inc) => inc.reportedBy === userId)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ incidents: items });
+  });
+
+  router.post('/incidents', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const parsed = incidentCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid incident payload.', issues: parsed.error.issues });
+      return;
+    }
+    if (parsed.data.reportedBy !== userId) {
+      res.status(403).json({ error: 'Cannot submit incident for another user.' });
+      return;
+    }
+    const stored: StoredIncident = {
+      ...parsed.data,
+      status: 'synced',
+      updatedAt: Date.now(),
+    };
+    incidentsStore.set(stored.id, stored);
+    res.status(201).json({ incident: stored });
+  });
+
+  router.patch('/incidents/:id', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const existing = incidentsStore.get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Incident not found.' });
+      return;
+    }
+    if (existing.reportedBy !== userId) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const parsed = incidentPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid update payload.', issues: parsed.error.issues });
+      return;
+    }
+    const updated: StoredIncident = {
+      ...existing,
+      ...parsed.data,
+      updatedAt: Date.now(),
+    };
+    incidentsStore.set(updated.id, updated);
+    res.json({ incident: updated });
+  });
+
+  router.delete('/incidents/:id', (req: Request, res: Response) => {
+    const userId = String(req.header('x-user-id') ?? '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'x-user-id header is required.' });
+      return;
+    }
+    const existing = incidentsStore.get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Incident not found.' });
+      return;
+    }
+    if (existing.reportedBy !== userId) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    incidentsStore.delete(req.params.id);
+    res.json({ deleted: true, id: req.params.id });
+  });
+
+  router.get('/nearby-help', async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -341,6 +549,14 @@ async function startServer(): Promise<void> {
     }
   });
 
+  return router;
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+  app.use('/api', createApiRouter());
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -365,4 +581,6 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+if (!process.env.VITEST) {
+  void startServer();
+}

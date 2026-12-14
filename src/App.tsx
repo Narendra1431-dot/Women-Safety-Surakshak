@@ -37,7 +37,7 @@ import { useSOSStore } from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
 import type { Language, User as WomenSafetyUser } from '@/types/user.types';
 import { getLocationUrl } from '@/utils/location.utils';
-import { buildSOSMessage } from '@/utils/sms.utils';
+import { buildSOSMessage, buildSmsComposerUrl, openSmsComposer } from '@/utils/sms.utils';
 
 export default function App(): React.JSX.Element {
   const { t, i18n } = useTranslation();
@@ -60,14 +60,19 @@ export default function App(): React.JSX.Element {
   const setSosSending = useSOSStore((s) => s.setSending);
   const setLastOutcome = useSOSStore((s) => s.setLastOutcome);
   const setSirenActive = useSOSStore((s) => s.setSirenActive);
+  const addSosEvent = useSOSStore((s) => s.addSosEvent);
+  const updateSosEvent = useSOSStore((s) => s.updateSosEvent);
+  const startCooldown = useSOSStore((s) => s.startCooldown);
   const resetSos = useSOSStore((s) => s.reset);
 
   const currentLocation = useLocationStore((s) => s.currentLocation);
+  const gpsStatus = useLocationStore((s) => s.gpsStatus);
   const setCurrentLocation = useLocationStore((s) => s.setCurrentLocation);
   const setGpsStatus = useLocationStore((s) => s.setGpsStatus);
 
   const logSmsAlert = useSafetyStore((s) => s.logSmsAlert);
   const customSosTemplate = useSafetyStore((s) => s.customSosTemplate);
+  const syncPendingIncidents = useSafetyStore((s) => s.syncPendingIncidents);
 
   const isDisguiseEnabled = useDisguiseStore((s) => s.isEnabled);
   const isDisguiseUnlocked = useDisguiseStore((s) => s.isUnlockedThisSession);
@@ -97,26 +102,17 @@ export default function App(): React.JSX.Element {
         setUser({ uid: parsed.userId, phoneNumber: parsed.phone });
         setInitialized(true);
       } else {
-        signInDemoUser('Ananya Sharma', '+919876543210', 'Mumbai', 'en');
+        signInDemoUser('SURAKSHAK User', '', '', 'en');
       }
 
       const savedContactsRaw = localStorage.getItem(STORAGE_KEYS.EMERGENCY_CONTACTS_CACHE);
       if (savedContactsRaw) {
         setEmergencyContacts(JSON.parse(savedContactsRaw));
       } else {
-        setEmergencyContacts([
-          {
-            id: 'contact_default_1',
-            name: 'Maa (Primary)',
-            phone: '+919876543210',
-            relationship: 'Mother',
-            isPredefined: false,
-            order: 7,
-          },
-        ]);
+        setEmergencyContacts([]);
       }
     } catch {
-      signInDemoUser('Ananya Sharma', '+919876543210', 'Mumbai', 'en');
+      signInDemoUser('SURAKSHAK User', '', '', 'en');
     }
 
     setGpsStatus('acquiring');
@@ -160,42 +156,147 @@ export default function App(): React.JSX.Element {
     signInDemoUser,
   ]);
 
+  // Auto-sync queued offline incident reports when internet returns
+  useEffect(() => {
+    const userId = womenSafetyUser?.userId ?? 'guest_user';
+    const handleOnline = (): void => {
+      void syncPendingIncidents(userId);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [syncPendingIncidents, womenSafetyUser?.userId]);
+
   const dispatchSOS = useCallback(() => {
+    const sosState = useSOSStore.getState();
+    if (sosState.isSending) return;
     setSosSending(true);
+
     const locUrl = currentLocation
       ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
       : 'GPS location unavailable (enable Location permission)';
     const personal = contacts.filter((c) => !c.isPredefined);
+    const primaryContact = personal.find((c) => c.isPrimary) ?? personal[0];
     const msg = buildSOSMessage(
-      womenSafetyUser?.name ?? 'Women Safety User',
+      womenSafetyUser?.name || 'SURAKSHAK User',
       locUrl,
       (i18n.language as Language) || 'en',
       customSosTemplate || null,
-      0.82,
+      null,
     );
 
+    const triggerMethod = sosState.triggerMethod ?? 'button';
+    let smsRecordId: string | undefined;
+    let smsStatus: 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
+    let smsComposerUrl: string | undefined;
+
     if (personal.length === 0) {
-      logSmsAlert('sos', [], [], locUrl, msg);
-      setLastOutcome({ sent: 0, failed: 0, error: 'no_contacts', message: msg });
+      const rec = logSmsAlert('sos', [], [], locUrl, msg, {
+        status: 'failed',
+        failureReason: 'No emergency contacts configured',
+      });
+      smsRecordId = rec.id;
+      smsStatus = 'failed';
+      setLastOutcome({
+        sent: 0,
+        failed: 0,
+        smsStatus: 'failed',
+        smsRecordId: rec.id,
+        error: 'no_contacts',
+        message: msg,
+      });
     } else {
       const names = personal.map((c) => `${c.name} (${c.phone})`);
-      logSmsAlert('sos', names, [], locUrl, msg);
-      setLastOutcome({ sent: personal.length, failed: 0, error: null, message: msg });
+      const phones = personal.map((c) => c.phone);
+      const handoff = openSmsComposer(phones, msg);
+      smsComposerUrl = handoff.url || buildSmsComposerUrl(phones, msg);
+      smsStatus = handoff.opened ? 'handoff_opened' : 'draft_requested';
+
+      const rec = logSmsAlert('sos', names, [], locUrl, msg, {
+        status: smsStatus,
+        recipientPhones: phones,
+      });
+      smsRecordId = rec.id;
+      setLastOutcome({
+        sent: personal.length,
+        failed: 0,
+        smsStatus,
+        smsComposerUrl,
+        primaryContactName: primaryContact?.name,
+        primaryContactPhone: primaryContact?.phone,
+        smsRecordId: rec.id,
+        error: null,
+        message: msg,
+      });
+    }
+
+    const sosEvent = addSosEvent({
+      triggerMethod,
+      status: personal.length === 0 ? 'failed' : 'dispatched',
+      locationUrl: locUrl,
+      gpsStatus,
+      primaryContactPhone: primaryContact?.phone,
+      recipientCount: personal.length,
+      smsStatus,
+      smsRecordId,
+      serverSynced: false,
+    });
+
+    const userId = womenSafetyUser?.userId ?? 'guest_user';
+    if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      void fetch('/api/sos/events', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userId,
+        },
+        body: JSON.stringify(sosEvent),
+      })
+        .then((res) => {
+          if (res.ok) {
+            updateSosEvent(sosEvent.id, { serverSynced: true });
+          }
+        })
+        .catch(() => {
+          // Offline or server unavailable; event remains saved locally
+        });
     }
 
     setSosSending(false);
     resetSos();
+    startCooldown();
   }, [
+    addSosEvent,
     contacts,
     currentLocation,
     customSosTemplate,
+    gpsStatus,
     i18n.language,
     logSmsAlert,
     resetSos,
     setLastOutcome,
     setSosSending,
+    startCooldown,
+    updateSosEvent,
     womenSafetyUser?.name,
+    womenSafetyUser?.userId,
   ]);
+
+  const handleCancelSos = useCallback(() => {
+    const method = useSOSStore.getState().triggerMethod ?? 'button';
+    const locUrl = currentLocation
+      ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
+      : 'GPS location unavailable';
+    addSosEvent({
+      triggerMethod: method,
+      status: 'cancelled',
+      locationUrl: locUrl,
+      gpsStatus,
+      recipientCount: 0,
+      smsStatus: 'unknown',
+      serverSynced: false,
+    });
+    resetSos();
+  }, [addSosEvent, currentLocation, gpsStatus, resetSos]);
 
   // Countdown tick when SOS is active
   useEffect(() => {
@@ -210,14 +311,28 @@ export default function App(): React.JSX.Element {
     return () => window.clearTimeout(timer);
   }, [dispatchSOS, isSosActive, setSosCountdown, sosCountdown]);
 
+  const triggerSosWithGuard = useCallback(
+    (method: 'button' | 'long_press') => {
+      setTapCount(0);
+      const started = setSosActive(true, method);
+      if (!started) {
+        setLastOutcome({
+          sent: 0,
+          failed: 0,
+          error: 'duplicate_blocked',
+        });
+      }
+    },
+    [setLastOutcome, setSosActive],
+  );
+
   const handleSosTap = (): void => {
     const nextCount = tapCount + 1;
     if (tapResetTimerRef.current !== null) {
       window.clearTimeout(tapResetTimerRef.current);
     }
     if (nextCount >= APP_CONFIG.SOS_TAP_COUNT) {
-      setTapCount(0);
-      setSosActive(true, 'button');
+      triggerSosWithGuard('button');
       return;
     }
     setTapCount(nextCount);
@@ -288,10 +403,9 @@ export default function App(): React.JSX.Element {
           <HomeScreen
             tapCount={tapCount}
             onSosTap={handleSosTap}
-            onSosInstant={() => {
-              setTapCount(0);
-              setSosActive(true, 'button');
-            }}
+            onSosInstant={() => triggerSosWithGuard('button')}
+            onSosLongPress={() => triggerSosWithGuard('long_press')}
+            onRetryLastSos={dispatchSOS}
             onOpenFakeCall={() => setFakeCallModalOpen(true)}
             onToggleSiren={handleToggleSiren}
             onNavigate={setRoute}
@@ -363,7 +477,7 @@ export default function App(): React.JSX.Element {
       )}
 
       {/* Global Overlays */}
-      <SOSCountdownOverlay onCancel={resetSos} onSendNow={dispatchSOS} />
+      <SOSCountdownOverlay onCancel={handleCancelSos} onSendNow={dispatchSOS} />
 
       <FakeCallScheduler
         visible={fakeCallModalOpen}

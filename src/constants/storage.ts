@@ -29,6 +29,8 @@ export const STORAGE_KEYS = {
   COMMUNITY_DISCLAIMER_DISMISSED: 'womensafety_community_disclaimer_dismissed',
   NOTIFY_ARRIVAL_SMS: 'womensafety_notify_arrival_sms',
   APP_LANGUAGE: 'womensafety_app_language',
+  SOS_EVENTS_HISTORY: 'womensafety_sos_events_history',
+  SOS_ACTIVATION_GESTURE: 'womensafety_sos_activation_gesture',
 } as const;
 
 export const STORAGE_FLAG_ON = 'true';

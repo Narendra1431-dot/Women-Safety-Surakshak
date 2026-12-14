@@ -3,7 +3,8 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { PRIMARY_EMERGENCY_NUMBER } from '@/constants/emergency-numbers';
 import { useSOSStore } from '@/stores/sos.store';
-import { placeCall } from '@/utils/phone.utils';
+import { useUserStore } from '@/stores/user.store';
+import { maskPhone, placeCall } from '@/utils/phone.utils';
 
 interface SOSCountdownOverlayProps {
   onCancel: () => void;
@@ -19,6 +20,8 @@ export function SOSCountdownOverlay({
   const countdown = useSOSStore((s) => s.countdown);
   const isSending = useSOSStore((s) => s.isSending);
   const triggerMethod = useSOSStore((s) => s.triggerMethod);
+  const contacts = useUserStore((s) => s.emergencyContacts).filter((c) => !c.isPredefined);
+  const primaryContact = contacts.find((c) => c.isPrimary) ?? contacts[0];
 
   if (!isActive) return null;
 
@@ -76,6 +79,16 @@ export function SOSCountdownOverlay({
                 {t('home.sosCancel')}
               </button>
             </>
+          )}
+          {primaryContact && (
+            <button
+              type="button"
+              onClick={() => void placeCall(primaryContact.phone)}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-black/40 py-2.5 text-sm font-medium text-white/95 hover:bg-black/60 cursor-pointer"
+            >
+              <PhoneCall className="h-4 w-4" />
+              Call {primaryContact.name} ({maskPhone(primaryContact.phone)})
+            </button>
           )}
           <button
             type="button"

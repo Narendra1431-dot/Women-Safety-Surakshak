@@ -248,13 +248,14 @@ export function buildSOSMessage(
   customTemplate?: string | null,
   batteryLevel?: number | null,
 ): string {
+  const time = new Date().toLocaleString('en-IN');
   if (typeof customTemplate === 'string' && customTemplate.trim().length > 0) {
     const trimmed = customTemplate.trim();
     let message = interpolateSOSTemplate(trimmed, {
       name,
       locationUrl,
       battery: batteryLevel,
-    });
+    }).replace(/\{time\}/gi, () => time);
     if (!/\{location\}/i.test(trimmed)) {
       message = `${message}\n${locationUrl}`;
     }
@@ -264,8 +265,41 @@ export function buildSOSMessage(
   return SOS_TEMPLATES[language]({
     name,
     locationUrl,
-    time: new Date().toLocaleString('en-IN'),
+    time,
   });
+}
+
+/**
+ * Builds a platform-compatible `sms:` URI to open the user's native SMS composer
+ * with pre-filled recipients and body. In web browsers this only opens a draft;
+ * it does NOT send or guarantee delivery.
+ */
+export function buildSmsComposerUrl(recipients: string[], body: string): string {
+  const cleaned = recipients
+    .map((r) => r.replace(/[^\d+]/g, ''))
+    .filter((r) => r.length > 0);
+  const recipientPart = cleaned.join(',');
+  const separator =
+    typeof navigator !== 'undefined' && /iPad|iPhone|iPod/i.test(navigator.userAgent) ? '&' : '?';
+  return `sms:${recipientPart}${separator}body=${encodeURIComponent(body)}`;
+}
+
+export function openSmsComposer(recipients: string[], body: string): {
+  opened: boolean;
+  url: string;
+} {
+  const url = buildSmsComposerUrl(recipients, body);
+  if (recipients.length === 0 || typeof window === 'undefined' || typeof document === 'undefined') {
+    return { opened: false, url };
+  }
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.click();
+    return { opened: true, url };
+  } catch {
+    return { opened: false, url };
+  }
 }
 
 export function buildLowBatteryMessage(
