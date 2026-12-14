@@ -2,6 +2,24 @@ import { isAndroidNativeApp, SurakshakNative } from '@/services/android/suraksha
 
 export type FakeCallLanguage = 'en' | 'te';
 
+export interface FakeCallVoiceProfile {
+  id: 'calm_guardian' | 'firm_family' | 'reassuring_friend';
+  label: string;
+  pitch: number;
+  rate: number;
+}
+
+export const FAKE_CALL_VOICE_PROFILES: readonly FakeCallVoiceProfile[] = [
+  { id: 'calm_guardian', label: 'Calm Guardian', pitch: 1.0, rate: 0.96 },
+  { id: 'firm_family', label: 'Firm Family', pitch: 0.88, rate: 1.02 },
+  { id: 'reassuring_friend', label: 'Reassuring Friend', pitch: 1.1, rate: 0.98 },
+];
+
+export function nextVoiceProfile(currentId: FakeCallVoiceProfile['id']): FakeCallVoiceProfile {
+  const idx = FAKE_CALL_VOICE_PROFILES.findIndex((v) => v.id === currentId);
+  return FAKE_CALL_VOICE_PROFILES[(idx + 1) % FAKE_CALL_VOICE_PROFILES.length]!;
+}
+
 export interface FakeCallTurn {
   id: string;
   speaker: 'caller' | 'user' | 'system';
@@ -108,6 +126,7 @@ export async function speakFakeCallLine(
   text: string,
   language: FakeCallLanguage,
   muted: boolean,
+  voiceProfile?: FakeCallVoiceProfile,
 ): Promise<{ spoken: boolean; error?: string }> {
   if (muted) return { spoken: false };
   if (isAndroidNativeApp()) {
@@ -123,7 +142,8 @@ export async function speakFakeCallLine(
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = language === 'te' ? 'te-IN' : 'en-IN';
-      utter.rate = 0.98;
+      utter.rate = voiceProfile?.rate ?? 0.98;
+      utter.pitch = voiceProfile?.pitch ?? 1.0;
       window.speechSynthesis.speak(utter);
       return { spoken: true };
     } catch {

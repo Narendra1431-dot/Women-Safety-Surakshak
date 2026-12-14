@@ -1,15 +1,21 @@
 import {
   AlertTriangle,
+  Compass,
   Crosshair,
   ExternalLink,
+  Layers,
   Loader2,
   MapPin,
+  Maximize2,
+  Minimize2,
   Minus,
   Navigation,
   PhoneCall,
   Plus,
   Radar,
   RefreshCw,
+  RotateCw,
+  Search,
   ShieldAlert,
   ThumbsDown,
   ThumbsUp,
@@ -18,6 +24,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { APP_CONFIG } from '@/constants/config';
+import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
 import {
   HELP_CATEGORIES,
   HELP_CATEGORY_COLORS,
@@ -26,10 +33,15 @@ import {
   UNSAFE_AREA_CATEGORIES,
   UNSAFE_CATEGORY_LABEL_KEY,
 } from '@/constants/map';
+import { evaluateRouteDeviation } from '@/services/automation/automation.engine';
 import {
   buildDirectionsUrl,
+  type DestinationSearchResult,
   fetchRealNearbyHelpPlaces,
+  fetchRouteSummary,
   requestFreshLocation,
+  type RouteSummary,
+  searchDestinations,
 } from '@/services/location.service';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
@@ -98,13 +110,27 @@ export function MapScreen({
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<UnsafeAreaCategory>('poorly_lit');
 
-  // Interactive pan & zoom state (Radar button stays fixed outside map canvas)
+  // Interactive pan, zoom, rotation, layers, full-screen & route state
+  type MapLayer = 'normal' | 'satellite' | 'traffic' | 'hybrid' | 'terrain';
+  const [mapLayer, setMapLayer] = useState<MapLayer>('normal');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [rotationDeg, setRotationDeg] = useState(0);
   const [zoom, setZoom] = useState<number>(DEFAULT_ZOOM);
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+  const pinchDistRef = useRef<number | null>(null);
 
-  // Real OpenStreetMap Overpass API nearby emergency services state
+  // Destination search & route display state
+  const [destQuery, setDestQuery] = useState('');
+  const [destResults, setDestResults] = useState<DestinationSearchResult[]>([]);
+  const [destSearching, setDestSearching] = useState(false);
+  const [selectedDest, setSelectedDest] = useState<DestinationSearchResult | null>(null);
+  const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
+  const [routeOrigin, setRouteOrigin] = useState<{ latitude: number; longitude: number } | null>(null);
+
+  // Real emergency services state
   const [nearbyAllPlaces, setNearbyAllPlaces] = useState<NearbyPlace[]>([]);
+  const [nearbySearch, setNearbySearch] = useState('');
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [refreshingGps, setRefreshingGps] = useState(false);
@@ -162,13 +188,88 @@ export function MapScreen({
   }, [currentLocation, loadNearbyHelp, viewMode]);
 
   const nearbyPlaces = useMemo(() => {
-    if (helpCategory === 'all') return nearbyAllPlaces;
-    return nearbyAllPlaces.filter((p) => p.category === helpCategory);
-  }, [helpCategory, nearbyAllPlaces]);
+    const q = nearbySearch.trim().toLowerCase();
+    return nearbyAllPlaces
+      .filter((p) => {
+        if (helpCategory !== 'all' && p.category !== helpCategory) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.address.toLowerCase().includes(q) ||
+          (p.category ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.distanceKm - b.distanceKm);
+  }, [helpCategory, nearbyAllPlaces, nearbySearch]);
+
+  const handleDestinationSearch = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (destQuery.trim().length < 3) return;
+    setDestSearching(true);
+    try {
+      const results = await searchDestinations(
+        destQuery,
+        currentLocation?.latitude,
+        currentLocation?.longitude,
+      );
+      setDestResults(results);
+    } catch {
+      setDestResults([]);
+    } finally {
+      setDestSearching(false);
+    }
+  };
+
+  const handleSelectDestination = async (dest: DestinationSearchResult): Promise<void> => {
+    setSelectedDest(dest);
+    setDestResults([]);
+    if (!currentLocation) return;
+    const origin = { latitude: currentLocation.latitude, longitude: currentLocation.longitude };
+    setRouteOrigin(origin);
+    const summary = await fetchRouteSummary(origin, {
+      latitude: dest.latitude,
+      longitude: dest.longitude,
+    });
+    setRouteSummary(summary);
+  };
+
+  const routeDeviation = useMemo(
+    () =>
+      evaluateRouteDeviation(
+        routeOrigin,
+        selectedDest ? { latitude: selectedDest.latitude, longitude: selectedDest.longitude } : null,
+        currentLocation,
+      ),
+    [currentLocation, routeOrigin, selectedDest],
+  );
 
   const handleRecenterMap = (): void => {
     setPanOffset({ x: 0, y: 0 });
+    setRotationDeg(0);
     void refreshGps();
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
+      const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
+      pinchDistRef.current = Math.hypot(dx, dy);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (e.touches.length === 2 && pinchDistRef.current !== null) {
+      const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
+      const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
+      const dist = Math.hypot(dx, dy);
+      if (dist - pinchDistRef.current > 24) {
+        setZoom((z) => Math.min(MAX_ZOOM, z + 1));
+        pinchDistRef.current = dist;
+      } else if (pinchDistRef.current - dist > 24) {
+        setZoom((z) => Math.max(MIN_ZOOM, z - 1));
+        pinchDistRef.current = dist;
+      }
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -341,29 +442,146 @@ export function MapScreen({
         </button>
       </div>
 
-      {/* Interactive Pan/Zoom Map Viewport */}
+      {/* Destination Search & Route Planner */}
+      <div className="space-y-2 rounded-2xl border border-stone/15 bg-white p-3 dark:border-dark-border dark:bg-charcoal">
+        <form onSubmit={(e) => void handleDestinationSearch(e)} className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-stone" />
+            <input
+              value={destQuery}
+              onChange={(e) => setDestQuery(e.target.value)}
+              placeholder="Search destination for route & ETA..."
+              className="w-full rounded-xl border border-stone/20 bg-off-white pl-9 pr-3 py-2 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={destSearching}
+            className="rounded-xl bg-shakti-purple px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+          >
+            {destSearching ? 'Searching...' : 'Route'}
+          </button>
+        </form>
+
+        {destResults.length > 0 && (
+          <div className="divide-y divide-stone/10 rounded-xl border border-stone/15 bg-off-white dark:bg-near-black">
+            {destResults.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => void handleSelectDestination(d)}
+                className="block w-full px-3 py-2 text-left text-xs hover:bg-shakti-purple/10 cursor-pointer"
+              >
+                {d.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {selectedDest && routeSummary && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-shakti-purple/10 px-3 py-2 text-xs">
+            <div>
+              <p className="font-bold text-ink dark:text-off-white">
+                {routeSummary.distanceKm} km • ~{routeSummary.etaMinutes} min ETA
+              </p>
+              <p className="text-[11px] text-stone dark:text-dark-text-secondary truncate max-w-[260px]">
+                To: {selectedDest.name}
+              </p>
+              {routeDeviation.deviated && (
+                <p className="text-[11px] font-bold text-error-red">
+                  Route deviation detected (~{routeDeviation.deviationMeters} m off planned path)
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDest(null);
+                setRouteSummary(null);
+                setRouteOrigin(null);
+              }}
+              className="rounded-lg px-2 py-1 text-[11px] font-semibold text-stone hover:bg-black/5 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Map Layer Selector */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone mr-1">
+          <Layers className="h-3.5 w-3.5" />
+          Layer:
+        </span>
+        {(['normal', 'satellite', 'traffic', 'hybrid', 'terrain'] as const).map((layer) => (
+          <button
+            key={layer}
+            type="button"
+            onClick={() => setMapLayer(layer)}
+            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
+              mapLayer === layer
+                ? 'bg-shakti-purple text-white'
+                : 'bg-white text-stone border border-stone/20 dark:bg-charcoal dark:border-dark-border dark:text-dark-text-secondary'
+            }`}
+          >
+            {layer}
+          </button>
+        ))}
+      </div>
+
+      {mapLayer === 'traffic' && (
+        <p className="rounded-xl bg-saffron/15 px-3 py-2 text-[11px] font-medium text-saffron">
+          Live traffic layer requires a licensed Google Maps Traffic key (unavailable in current build). Displaying Normal map tiles.
+        </p>
+      )}
+
+      {/* Interactive Pan/Zoom/Rotate Map Viewport */}
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
-        className="relative h-64 w-full touch-none select-none overflow-hidden rounded-3xl border border-stone/15 bg-[#0f172a] text-white shadow-inner"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        data-testid="map-viewport"
+        className={`relative w-full touch-none select-none overflow-hidden rounded-3xl border border-stone/15 bg-[#0f172a] text-white shadow-inner ${
+          isFullscreen ? 'h-[65vh]' : 'h-64'
+        }`}
       >
         <div
-          style={{ transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0)` }}
+          style={{
+            transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) rotate(${rotationDeg}deg)`,
+          }}
           className="absolute inset-0 transition-transform duration-75"
         >
-          {/* OpenStreetMap slippy center tiles (only when real location is known) */}
+          {/* Multi-layer slippy tiles (only when real location is known) */}
           {currentLocation && (
-            <img
-              src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`}
-              alt=""
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-45 contrast-125"
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
+            <>
+              <img
+                src={
+                  mapLayer === 'satellite' || mapLayer === 'hybrid'
+                    ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${centerTile.y}/${centerTile.x}`
+                    : mapLayer === 'terrain'
+                      ? `https://tile.opentopomap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`
+                      : `https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`
+                }
+                alt={`Map layer ${mapLayer}`}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55 contrast-125"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+              />
+              {mapLayer === 'hybrid' && (
+                <img
+                  src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 mix-blend-screen"
+                />
+              )}
+            </>
           )}
 
           <div
@@ -454,23 +672,47 @@ export function MapScreen({
             })}
         </div>
 
-        {/* Zoom Controls */}
-        <div className="absolute right-3 top-3 flex flex-col gap-1.5">
+        {/* Zoom, Rotate, Compass & Fullscreen Controls */}
+        <div className="absolute right-3 top-3 flex flex-col gap-1">
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            aria-label="Toggle fullscreen map"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRotationDeg((r) => (r + 30) % 360)}
+            aria-label="Rotate map"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
+          >
+            <RotateCw className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRotationDeg(0)}
+            aria-label="Compass reset north"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
+          >
+            <Compass className="h-3.5 w-3.5" style={{ transform: `rotate(${-rotationDeg}deg)` }} />
+          </button>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + 1))}
             aria-label="Zoom in"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - 1))}
             aria-label="Zoom out"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/70 text-white hover:bg-black/85 cursor-pointer"
           >
-            <Minus className="h-4 w-4" />
+            <Minus className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -552,6 +794,9 @@ export function MapScreen({
       {/* List Section */}
       {viewMode === 'unsafe' ? (
         <div className="space-y-2.5">
+          <p className="rounded-xl bg-stone/10 px-3 py-2 text-[11px] text-stone dark:text-dark-text-secondary">
+            Unverified reports are community-submitted and not confirmed. Absence of reports does not guarantee an area is safe.
+          </p>
           {unsafeAreas.map((area) => {
             const distLabel = currentLocation
               ? `${getDistanceKm(
@@ -595,6 +840,42 @@ export function MapScreen({
         </div>
       ) : (
         <div className="space-y-3">
+          {/* National Helplines (kept separate from facility phone numbers) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-primary-red/25 bg-primary-red/5 px-3 py-2 text-xs">
+            <span className="font-bold text-primary-red">Official Helplines:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {PREDEFINED_EMERGENCY_NUMBERS.slice(0, 3).map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => void placeCall(h.phone)}
+                  className="rounded-lg bg-primary-red px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                >
+                  {h.name}: {h.phone}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-stone" />
+              <input
+                value={nearbySearch}
+                onChange={(e) => setNearbySearch(e.target.value)}
+                placeholder="Search emergency services..."
+                className="w-full rounded-xl border border-stone/20 bg-white pl-9 pr-3 py-2 text-xs dark:border-dark-border dark:bg-charcoal dark:text-off-white"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadNearbyHelp()}
+              className="rounded-xl border border-stone/20 bg-white px-3 py-2 text-xs font-semibold dark:border-dark-border dark:bg-charcoal cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -679,7 +960,13 @@ export function MapScreen({
                     </div>
                     <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary tabular-nums">
                       {place.address} · {formatDistanceLabel(place.distanceKm)}
+                      {place.openingHoursText ? ` · ${place.openingHoursText}` : ''}
                     </p>
+                    {place.phoneNumber && (
+                      <p className="mt-0.5 font-mono text-[11px] font-semibold text-primary-red">
+                        Tel: {place.phoneNumber}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {place.phoneNumber && (

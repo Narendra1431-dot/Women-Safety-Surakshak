@@ -12,9 +12,21 @@ interface NearbyPlaceDto {
   latitude: number;
   longitude: number;
   isOpen: boolean | null;
+  openingHoursText?: string;
   distanceKm: number;
   phoneNumber?: string;
-  category: 'police' | 'hospital' | 'fire_station' | 'pharmacy';
+  category:
+    | 'police'
+    | 'hospital'
+    | 'government_hospital'
+    | 'private_hospital'
+    | 'fire_station'
+    | 'pharmacy'
+    | 'medical_shop'
+    | 'ambulance'
+    | 'women_help_centre'
+    | 'emergency_support';
+  source: 'google_places' | 'openstreetmap' | 'nominatim';
   googleMapsUri?: string;
 }
 
@@ -57,32 +69,34 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function mapCategory(rawType: string | undefined): NearbyPlaceDto['category'] | null {
+function mapCategory(
+  rawType: string | undefined,
+  tags?: Record<string, string>,
+): NearbyPlaceDto['category'] | null {
+  const operatorType = (tags?.['operator:type'] ?? '').toLowerCase();
+  const nameLower = (tags?.name ?? '').toLowerCase();
   switch (rawType) {
     case 'police':
       return 'police';
     case 'hospital':
     case 'clinic':
+      if (operatorType === 'government' || operatorType === 'public' || /govt|government|district|general hospital/i.test(nameLower)) {
+        return 'government_hospital';
+      }
+      if (operatorType === 'private' || /private|apollo|fortis|max|care|yashoda|kims/i.test(nameLower)) {
+        return 'private_hospital';
+      }
       return 'hospital';
     case 'fire_station':
       return 'fire_station';
     case 'pharmacy':
-      return 'pharmacy';
+      return /medical/i.test(nameLower) ? 'medical_shop' : 'pharmacy';
+    case 'ambulance_station':
+      return 'ambulance';
+    case 'social_facility':
+      return /women|sakhi|mahila/i.test(nameLower) ? 'women_help_centre' : 'emergency_support';
     default:
       return null;
-  }
-}
-
-function defaultHelpline(category: NearbyPlaceDto['category']): string {
-  switch (category) {
-    case 'police':
-      return '112';
-    case 'hospital':
-      return '108';
-    case 'fire_station':
-      return '101';
-    case 'pharmacy':
-      return '104';
   }
 }
 
@@ -146,8 +160,9 @@ async function fetchFromGooglePlaces(
         longitude: pLng,
         isOpen: p.currentOpeningHours?.openNow ?? null,
         distanceKm: Number(haversineKm(lat, lng, pLat, pLng).toFixed(2)),
-        phoneNumber: p.nationalPhoneNumber ?? p.internationalPhoneNumber ?? defaultHelpline(category),
+        phoneNumber: p.nationalPhoneNumber ?? p.internationalPhoneNumber ?? undefined,
         category,
+        source: 'google_places',
         googleMapsUri: p.googleMapsUri,
       });
     }
@@ -161,7 +176,7 @@ async function fetchFromGooglePlaces(
 }
 
 async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceDto[]> {
-  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|fire_station|pharmacy)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});way["amenity"~"^(police|hospital|fire_station|pharmacy)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng}););out center 40;`;
+  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});node["emergency"="ambulance_station"](around:${SEARCH_RADIUS_METERS},${lat},${lng}););out center 50;`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 12_000);
 
@@ -185,7 +200,8 @@ async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceD
     for (const el of payload.elements) {
       const pLat = el.lat ?? el.center?.lat;
       const pLng = el.lon ?? el.center?.lon;
-      const category = mapCategory(el.tags?.amenity);
+      const rawType = el.tags?.amenity ?? (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
+      const category = mapCategory(rawType, el.tags);
       if (pLat === undefined || pLng === undefined || category === null) continue;
 
       const name = el.tags?.name?.trim() || `${category.replace('_', ' ')} facility`;
@@ -210,10 +226,11 @@ async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceD
         latitude: pLat,
         longitude: pLng,
         isOpen: el.tags?.opening_hours === '24/7' ? true : null,
+        openingHoursText: el.tags?.opening_hours,
         distanceKm: Number(haversineKm(lat, lng, pLat, pLng).toFixed(2)),
-        phoneNumber:
-          el.tags?.phone ?? el.tags?.['contact:phone'] ?? defaultHelpline(category),
+        phoneNumber: el.tags?.phone ?? el.tags?.['contact:phone'] ?? undefined,
         category,
+        source: 'openstreetmap',
       });
     }
 
@@ -267,10 +284,12 @@ async function fetchFromNominatim(lat: number, lng: number): Promise<NearbyPlace
               latitude: pLat,
               longitude: pLng,
               isOpen: item.extratags?.opening_hours === '24/7' ? true : null,
+              openingHoursText: item.extratags?.opening_hours,
               distanceKm: Number(haversineKm(lat, lng, pLat, pLng).toFixed(2)),
               phoneNumber:
-                item.extratags?.phone ?? item.extratags?.['contact:phone'] ?? defaultHelpline(cat),
+                item.extratags?.phone ?? item.extratags?.['contact:phone'] ?? undefined,
               category: cat,
+              source: 'nominatim',
             };
           })
           .filter((x): x is NearbyPlaceDto => x !== null);

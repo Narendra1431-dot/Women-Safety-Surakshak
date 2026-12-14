@@ -77,7 +77,17 @@ export interface SafeJourneySession {
   status: SafeJourneyStatus;
 }
 
-export type HelpCategory = 'police' | 'hospital' | 'fire_station' | 'pharmacy';
+export type HelpCategory =
+  | 'police'
+  | 'hospital'
+  | 'government_hospital'
+  | 'private_hospital'
+  | 'fire_station'
+  | 'pharmacy'
+  | 'medical_shop'
+  | 'ambulance'
+  | 'women_help_centre'
+  | 'emergency_support';
 
 export interface NearbyPlace {
   id: string;
@@ -86,9 +96,11 @@ export interface NearbyPlace {
   latitude: number;
   longitude: number;
   isOpen: boolean | null;
+  openingHoursText?: string;
   distanceKm: number;
   phoneNumber?: string;
   category?: HelpCategory;
+  source?: 'google_places' | 'openstreetmap' | 'nominatim';
 }
 
 export interface UnsafeArea {

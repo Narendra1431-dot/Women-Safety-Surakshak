@@ -245,32 +245,41 @@ function buildOverpassAddress(tags: Record<string, string> | undefined): string 
   return tags['addr:full'] || tags.operator || 'OpenStreetMap verified location';
 }
 
-function inferCategory(amenity: string | undefined): HelpCategory | null {
+function inferCategory(
+  amenity: string | undefined,
+  tags?: Record<string, string>,
+): HelpCategory | null {
+  const operatorType = (tags?.['operator:type'] ?? '').toLowerCase();
+  const nameLower = (tags?.name ?? '').toLowerCase();
   switch (amenity) {
     case 'police':
       return 'police';
     case 'hospital':
     case 'clinic':
+      if (
+        operatorType === 'government' ||
+        operatorType === 'public' ||
+        /govt|government|district|general hospital/i.test(nameLower)
+      ) {
+        return 'government_hospital';
+      }
+      if (
+        operatorType === 'private' ||
+        /private|apollo|fortis|max|care|yashoda|kims/i.test(nameLower)
+      ) {
+        return 'private_hospital';
+      }
       return 'hospital';
     case 'fire_station':
       return 'fire_station';
     case 'pharmacy':
-      return 'pharmacy';
+      return /medical/i.test(nameLower) ? 'medical_shop' : 'pharmacy';
+    case 'ambulance_station':
+      return 'ambulance';
+    case 'social_facility':
+      return /women|sakhi|mahila/i.test(nameLower) ? 'women_help_centre' : 'emergency_support';
     default:
       return null;
-  }
-}
-
-function defaultHelplineForCategory(category: HelpCategory): string {
-  switch (category) {
-    case 'police':
-      return '112';
-    case 'hospital':
-      return '108';
-    case 'fire_station':
-      return '101';
-    case 'pharmacy':
-      return '104';
   }
 }
 
@@ -285,7 +294,7 @@ export async function fetchRealNearbyHelpPlaces(
   longitude: number,
   externalSignal?: AbortSignal,
 ): Promise<NearbyPlace[]> {
-  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|fire_station|pharmacy)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude});way["amenity"~"^(police|hospital|fire_station|pharmacy)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude}););out center 40;`;
+  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude});node["emergency"="ambulance_station"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude}););out center 50;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
@@ -299,7 +308,10 @@ export async function fetchRealNearbyHelpPlaces(
     for (const el of elements) {
       const lat = el.lat ?? el.center?.lat;
       const lon = el.lon ?? el.center?.lon;
-      const category = inferCategory(el.tags?.amenity);
+      const rawType =
+        el.tags?.amenity ??
+        (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
+      const category = inferCategory(rawType, el.tags);
       if (lat === undefined || lon === undefined || category === null) continue;
 
       const name = el.tags?.name?.trim() || `${category.replace('_', ' ')} facility`;
@@ -315,10 +327,11 @@ export async function fetchRealNearbyHelpPlaces(
         latitude: lat,
         longitude: lon,
         isOpen: opening === '24/7' ? true : null,
+        openingHoursText: opening,
         distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
-        phoneNumber:
-          el.tags?.phone ?? el.tags?.['contact:phone'] ?? defaultHelplineForCategory(category),
+        phoneNumber: el.tags?.phone ?? el.tags?.['contact:phone'] ?? undefined,
         category,
+        source: 'openstreetmap',
       });
     }
 
@@ -371,6 +384,103 @@ export async function fetchRealNearbyHelpPlaces(
 
 export function buildDirectionsUrl(latitude: number, longitude: number): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`;
+}
+
+export interface DestinationSearchResult {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+}
+
+export async function searchDestinations(
+  query: string,
+  nearLat?: number,
+  nearLng?: number,
+): Promise<DestinationSearchResult[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return [];
+  const viewboxParam =
+    nearLat !== undefined && nearLng !== undefined
+      ? `&viewbox=${nearLng - 0.5},${nearLat + 0.5},${nearLng + 0.5},${nearLat - 0.5}`
+      : '';
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(trimmed)}&limit=5${viewboxParam}`;
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'SurakshakWomenSafety/1.0' },
+  });
+  if (!resp.ok) {
+    throw new Error(`Destination search failed (HTTP ${resp.status})`);
+  }
+  const items = (await resp.json()) as Array<{
+    place_id?: number;
+    display_name?: string;
+    lat?: string;
+    lon?: string;
+  }>;
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((it) => {
+      const lat = Number(it.lat);
+      const lon = Number(it.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      return {
+        id: String(it.place_id ?? `${lat}_${lon}`),
+        name: it.display_name ?? `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+        latitude: lat,
+        longitude: lon,
+      };
+    })
+    .filter((x): x is DestinationSearchResult => x !== null);
+}
+
+export interface RouteSummary {
+  distanceKm: number;
+  etaMinutes: number;
+  points: Array<{ latitude: number; longitude: number }>;
+  source: 'osrm' | 'direct_fallback';
+}
+
+export async function fetchRouteSummary(
+  origin: { latitude: number; longitude: number },
+  dest: { latitude: number; longitude: number },
+): Promise<RouteSummary> {
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${dest.longitude},${dest.latitude}?overview=simplified&geometries=geojson`;
+    const resp = await fetch(url);
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        routes?: Array<{
+          distance?: number;
+          duration?: number;
+          geometry?: { coordinates?: Array<[number, number]> };
+        }>;
+      };
+      const first = data.routes?.[0];
+      if (first && typeof first.distance === 'number' && typeof first.duration === 'number') {
+        const coords = (first.geometry?.coordinates ?? []).map(([lng, lat]) => ({
+          latitude: lat,
+          longitude: lng,
+        }));
+        return {
+          distanceKm: Number((first.distance / 1000).toFixed(2)),
+          etaMinutes: Math.max(1, Math.round(first.duration / 60)),
+          points: coords.length >= 2 ? coords : [origin, dest],
+          source: 'osrm',
+        };
+      }
+    }
+  } catch {
+    // Fall back to straight-line distance & conservative urban speed
+  }
+  const distKm = Number(
+    getDistanceKm(origin.latitude, origin.longitude, dest.latitude, dest.longitude).toFixed(2),
+  );
+  return {
+    distanceKm: distKm,
+    etaMinutes: Math.max(1, Math.round((distKm / 25) * 60)),
+    points: [origin, dest],
+    source: 'direct_fallback',
+  };
 }
 
 export async function shareLocationText(title: string, text: string): Promise<boolean> {

@@ -33,20 +33,38 @@ export const UNSAFE_AREA_CATEGORIES: readonly UnsafeAreaCategory[] = [
 export const HELP_CATEGORIES: readonly HelpCategory[] = [
   'police',
   'hospital',
+  'government_hospital',
+  'private_hospital',
   'fire_station',
   'pharmacy',
+  'medical_shop',
+  'ambulance',
+  'women_help_centre',
+  'emergency_support',
 ];
 
 export const HELP_CATEGORY_LABEL_KEY: Record<HelpCategory, string> = {
   police: 'location.policeStations',
   hospital: 'location.hospitals',
+  government_hospital: 'Gov Hospitals',
+  private_hospital: 'Private Hospitals',
   fire_station: 'location.fireStations',
   pharmacy: 'location.pharmacies',
+  medical_shop: 'Medical Shops',
+  ambulance: 'Ambulance',
+  women_help_centre: 'Women Help',
+  emergency_support: 'Support Centres',
 };
 
 export const HELP_CATEGORY_COLORS: Record<HelpCategory, string> = {
   police: COLORS.POLICE_BLUE,
   hospital: COLORS.HOSPITAL_RED,
+  government_hospital: COLORS.HOSPITAL_RED,
+  private_hospital: '#E11D48',
   fire_station: COLORS.SAFFRON,
   pharmacy: COLORS.PHARMACY_GREEN,
+  medical_shop: '#10B981',
+  ambulance: '#DC2626',
+  women_help_centre: COLORS.SHAKTI_PURPLE,
+  emergency_support: '#7C3AED',
 };

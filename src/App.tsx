@@ -6,6 +6,7 @@ import {
   FakeCallScheduler,
   IncomingCallOverlay,
 } from '@/components/features/emergency/FakeCallOverlays';
+import { AutomationPopupStack } from '@/components/features/notifications/AutomationPopupStack';
 import { SOSCountdownOverlay } from '@/components/features/sos/SOSCountdownOverlay';
 import { CalculatorDisguiseScreen } from '@/components/screens/CalculatorDisguiseScreen';
 import { CommunityScreen, InfoHubScreen } from '@/components/screens/CommunityAndInfoScreens';
@@ -28,6 +29,10 @@ import { LiveLocationScreen, SafeJourneyScreen } from '@/components/screens/Trac
 import { APP_CONFIG } from '@/constants/config';
 import type { AppRoute } from '@/constants/routes';
 import { STORAGE_KEYS } from '@/constants/storage';
+import {
+  evaluateUnsafeZoneProximity,
+  UNSAFE_REENTRY_COOLDOWN_MS,
+} from '@/services/automation/automation.engine';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   buildCheckInEscalationMessage,
@@ -37,6 +42,7 @@ import { requestFreshLocation, watchLiveLocation } from '@/services/location.ser
 import { startWalkingMonitor } from '@/services/motion/walking.detector';
 import { sirenService } from '@/services/siren.service';
 import { useAuthStore } from '@/stores/auth.store';
+import { useAutomationStore } from '@/stores/automation.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -78,6 +84,7 @@ export default function App(): React.JSX.Element {
 
   const currentLocation = useLocationStore((s) => s.currentLocation);
   const isLiveLocationActive = useLocationStore((s) => s.isLiveLocationActive);
+  const isSafeJourneyActive = useLocationStore((s) => s.isSafeJourneyActive);
   const gpsStatus = useLocationStore((s) => s.gpsStatus);
   const setCurrentLocation = useLocationStore((s) => s.setCurrentLocation);
   const setGpsStatus = useLocationStore((s) => s.setGpsStatus);
@@ -321,10 +328,53 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
+  // Central Automation Engine: Unsafe Zone proximity & GPS status monitoring
+  const unsafeAreas = useSafetyStore((s) => s.unsafeAreas);
+  const alertedUnsafeZones = useAutomationStore((s) => s.alertedUnsafeZones);
+  const pushAutomationNotification = useAutomationStore((s) => s.pushNotification);
+  const markUnsafeZoneAlerted = useAutomationStore((s) => s.markUnsafeZoneAlerted);
+  const dismissAutomationNotification = useAutomationStore((s) => s.dismissNotification);
+
+  useEffect(() => {
+    const activeSafetySession = isSafeJourneyActive || isLiveLocationActive || checkInActive;
+    if (!activeSafetySession || !currentLocation) return;
+
+    const matches = evaluateUnsafeZoneProximity(
+      currentLocation,
+      unsafeAreas,
+      alertedUnsafeZones,
+      Date.now(),
+    );
+    for (const match of matches.slice(0, 1)) {
+      markUnsafeZoneAlerted(match.area.id, Date.now());
+      pushAutomationNotification({
+        dedupeKey: `unsafe_${match.area.id}_${Math.floor(Date.now() / UNSAFE_REENTRY_COOLDOWN_MS)}`,
+        type: 'unsafe_zone_warning',
+        priority: 'high',
+        title: match.isVerified ? 'Verified Unsafe Zone Nearby' : 'Unverified Safety Report Nearby',
+        message: `${match.area.title} (${match.area.category.replace('_', ' ')})`,
+        distanceLabel: `${match.distanceMeters} m away`,
+        primaryActionLabel: 'View Details',
+        secondaryActionLabel: 'Dismiss',
+        payload: { areaId: match.area.id },
+      });
+    }
+  }, [
+    alertedUnsafeZones,
+    checkInActive,
+    currentLocation,
+    isLiveLocationActive,
+    isSafeJourneyActive,
+    markUnsafeZoneAlerted,
+    pushAutomationNotification,
+    unsafeAreas,
+  ]);
+
   // Run continuous GPS watch only when an active location feature needs it
   useEffect(() => {
     const needsLiveWatch =
       isLiveLocationActive ||
+      isSafeJourneyActive ||
       checkInActive ||
       route === 'map' ||
       route === 'nearby-help';
@@ -780,7 +830,23 @@ export default function App(): React.JSX.Element {
         </nav>
       )}
 
-      {/* Global Overlays */}
+      {/* Global Overlays & Central Automation Notifications */}
+      <AutomationPopupStack
+        onAction={(notif, actionKind) => {
+          dismissAutomationNotification(notif.id);
+          if (notif.type === 'unsafe_zone_warning' && actionKind === 'primary') {
+            navigateTo('map');
+          } else if (notif.type === 'five_min_stop_alert') {
+            if (actionKind === 'primary') {
+              respondToCheckIn('safe');
+            } else {
+              respondToCheckIn('help');
+              triggerCheckInEscalation('help_requested');
+            }
+          }
+        }}
+      />
+
       <SOSCountdownOverlay onCancel={handleCancelSos} onSendNow={dispatchSOS} />
 
       <CheckInReminderModal

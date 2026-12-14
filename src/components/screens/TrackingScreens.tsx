@@ -18,6 +18,7 @@ import {
 } from '@/constants/config';
 import { requestFreshLocation, shareLocationText, watchLiveLocation } from '@/services/location.service';
 import { useAuthStore } from '@/stores/auth.store';
+import { useAutomationStore } from '@/stores/automation.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useUserStore } from '@/stores/user.store';
@@ -367,13 +368,22 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
   const currentLocation = useLocationStore((s) => s.currentLocation);
 
   const isJourneyActive = useLocationStore((s) => s.isSafeJourneyActive);
+  const journeySessionId = useLocationStore((s) => s.safeJourneySessionId);
   const destinationName = useLocationStore((s) => s.safeJourneyDestination);
   const deadline = useLocationStore((s) => s.safeJourneyDeadline);
   const setSafeJourneyActive = useLocationStore((s) => s.setSafeJourneyActive);
+  const setCurrentLocation = useLocationStore((s) => s.setCurrentLocation);
   const logSmsAlert = useSafetyStore((s) => s.logSmsAlert);
+  const startSafeCheckIn = useSafetyStore((s) => s.startSafeCheckIn);
+  const stopSafeCheckIn = useSafetyStore((s) => s.stopSafeCheckIn);
+  const pushNotification = useAutomationStore((s) => s.pushNotification);
+  const setJourneyEndpoints = useAutomationStore((s) => s.setJourneyEndpoints);
+  const addJourneySummary = useAutomationStore((s) => s.addJourneySummary);
+  const journeyStartedAt = useAutomationStore((s) => s.journeyStartedAt);
+  const journeySummaries = useAutomationStore((s) => s.journeySummaries);
 
   const [destination, setDestination] = useState('');
-  const [etaMinutes, setEtaMinutes] = useState<number>(APP_CONFIG.SAFE_JOURNEY_ETA_DEFAULT_MINUTES);
+  const [etaMinutes, setEtaMinutes] = useState<number>(60);
   const [now, setNow] = useState(Date.now());
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
@@ -386,18 +396,49 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
   const remainingSeconds = deadline ? Math.max(0, Math.floor((deadline - now) / 1000)) : 0;
   const isWarning = remainingSeconds <= APP_CONFIG.SAFE_JOURNEY_ALERT_WARN_SECONDS;
 
-  const startJourney = (e: React.FormEvent): void => {
+  const startJourney = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     const dest = destination.trim() || 'Home';
-    const exp = Date.now() + etaMinutes * 60_000;
-    const locUrl = currentLocation
-      ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
+    const startedAt = Date.now();
+    const exp = startedAt + etaMinutes * 60_000;
+    const journeyId = `SRK-JRN-${startedAt}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+    let loc = currentLocation;
+    if (!loc) {
+      const fresh = await requestFreshLocation();
+      if (fresh.location) {
+        setCurrentLocation(fresh.location, fresh.source);
+        loc = fresh.location;
+      }
+    }
+
+    const locUrl = loc
+      ? getLocationUrl(loc.latitude, loc.longitude)
       : 'GPS location unavailable';
-    setSafeJourneyActive(true, `journey_${Date.now()}`, dest, exp);
+    setSafeJourneyActive(true, journeyId, dest, exp);
+    setJourneyEndpoints(
+      loc ? { latitude: loc.latitude, longitude: loc.longitude } : null,
+      null,
+      startedAt,
+    );
+    // Automatically start 5-minute stationary & walking detection with journey
+    startSafeCheckIn(
+      etaMinutes,
+      contacts.map((c) => c.id),
+      { stationaryDetectionEnabled: true },
+    );
     setStatusNote(null);
 
+    pushNotification({
+      dedupeKey: `journey_started_${journeyId}`,
+      type: 'journey_started',
+      priority: 'normal',
+      title: 'Safe Journey Started',
+      message: `Monitoring ${dest} for ${etaMinutes} min with 5-min stop & unsafe-zone alerts.`,
+    });
+
     const msg = buildSafeJourneyStartMessage(
-      profile?.name ?? 'Women Safety User',
+      profile?.name || 'SURAKSHAK User',
       dest,
       formatClockTime(new Date(exp)),
       locUrl,
@@ -414,8 +455,9 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
 
   const markArrived = (): void => {
     const dest = destinationName ?? 'Destination';
+    const endedAt = Date.now();
     const msg = buildSafeJourneyArrivedMessage(
-      profile?.name ?? 'Women Safety User',
+      profile?.name || 'SURAKSHAK User',
       dest,
       profile?.language ?? 'en',
     );
@@ -429,15 +471,37 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       currentLocUrl,
       msg,
     );
+    stopSafeCheckIn();
     setSafeJourneyActive(false);
+    setJourneyEndpoints(null, null, null);
+    addJourneySummary({
+      id: journeySessionId ?? `SRK-JRN-${endedAt}`,
+      destination: dest,
+      startedAt: journeyStartedAt ?? endedAt,
+      endedAt,
+      status: 'completed',
+      stopAlertsTriggered: 0,
+    });
+    pushNotification({
+      dedupeKey: `journey_done_${endedAt}`,
+      type: 'journey_completed',
+      priority: 'normal',
+      title: 'Safe Journey Completed',
+      message: `Arrived safely at ${dest}. Location & motion monitoring stopped.`,
+    });
     setStatusNote(`Marked safely arrived at ${dest}!`);
   };
 
   const extendEta = (): void => {
     const nextDeadline = (deadline ?? Date.now()) + 15 * 60_000;
-    setSafeJourneyActive(true, `journey_${Date.now()}`, destinationName ?? 'Destination', nextDeadline);
+    setSafeJourneyActive(
+      true,
+      journeySessionId ?? `SRK-JRN-${Date.now()}`,
+      destinationName ?? 'Destination',
+      nextDeadline,
+    );
     const msg = buildSafeJourneyEtaExtendedMessage(
-      profile?.name ?? 'Women Safety User',
+      profile?.name || 'SURAKSHAK User',
       destinationName ?? 'Destination',
       formatClockTime(new Date(nextDeadline)),
       profile?.language ?? 'en',
@@ -456,8 +520,9 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
 
   const cancelJourney = (): void => {
     const dest = destinationName ?? 'Destination';
+    const endedAt = Date.now();
     const msg = buildSafeJourneyCancelledMessage(
-      profile?.name ?? 'Women Safety User',
+      profile?.name || 'SURAKSHAK User',
       dest,
       profile?.language ?? 'en',
     );
@@ -471,7 +536,17 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       currentLocUrl,
       msg,
     );
+    stopSafeCheckIn();
     setSafeJourneyActive(false);
+    setJourneyEndpoints(null, null, null);
+    addJourneySummary({
+      id: journeySessionId ?? `SRK-JRN-${endedAt}`,
+      destination: dest,
+      startedAt: journeyStartedAt ?? endedAt,
+      endedAt,
+      status: 'cancelled',
+      stopAlertsTriggered: 0,
+    });
   };
 
   return (
@@ -570,7 +645,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
         </div>
       ) : (
         <form
-          onSubmit={startJourney}
+          onSubmit={(e) => void startJourney(e)}
           className="space-y-5 rounded-3xl border border-stone/15 bg-white p-6 dark:border-dark-border dark:bg-charcoal"
         >
           <div>

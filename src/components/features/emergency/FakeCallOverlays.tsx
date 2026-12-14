@@ -15,10 +15,13 @@ import { FAKE_CALL_DELAY_OPTIONS_SECONDS } from '@/constants/config';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   createFakeCallContext,
+  FAKE_CALL_VOICE_PROFILES,
   type FakeCallLanguage,
   type FakeCallSessionContext,
   type FakeCallTurn,
+  type FakeCallVoiceProfile,
   generateNextCallerResponse,
+  nextVoiceProfile,
   speakFakeCallLine,
   stopFakeCallAudio,
 } from '@/services/emergency/fakecall.conversation';
@@ -168,20 +171,33 @@ export function IncomingCallOverlay({
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeaker, setIsSpeaker] = useState(true);
   const [isListening, setIsListening] = useState(false);
+  const [voiceProfile, setVoiceProfile] = useState<FakeCallVoiceProfile>(FAKE_CALL_VOICE_PROFILES[0]!);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [turns, setTurns] = useState<FakeCallTurn[]>([]);
 
   const ctxRef = useRef<FakeCallSessionContext>(createFakeCallContext(callerName, 'en'));
   const silenceTimerRef = useRef<number | null>(null);
+  const autoListenTimerRef = useRef<number | null>(null);
+  const voiceHoldTimerRef = useRef<number | null>(null);
+  const activeCallRef = useRef(false);
 
   const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+    if (voiceHoldTimerRef.current !== null) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
+    }
   }, []);
 
   const endCallCleanup = useCallback(() => {
+    activeCallRef.current = false;
     clearTimers();
     setIsListening(false);
     void stopFakeCallAudio();
@@ -190,6 +206,7 @@ export function IncomingCallOverlay({
 
   useEffect(() => {
     if (!visible) {
+      activeCallRef.current = false;
       clearTimers();
       setAnswered(false);
       setElapsed(0);
@@ -210,6 +227,8 @@ export function IncomingCallOverlay({
     return () => window.clearInterval(timer);
   }, [visible, answered]);
 
+  const startListeningRef = useRef<() => Promise<void>>(async () => undefined);
+
   const pushCallerTurn = useCallback(
     async (
       userText: string | null,
@@ -227,13 +246,24 @@ export function IncomingCallOverlay({
         },
       ]);
       if (!isMuted) {
-        const res = await speakFakeCallLine(line, nextContext.language, isMuted);
+        const res = await speakFakeCallLine(line, nextContext.language, isMuted, voiceProfile);
         if (!res.spoken && res.error) {
           setStatusNote(`${res.error} (showing on-screen dialogue)`);
         }
       }
+      // Automatically activate speech recognition after caller finishes speaking
+      if (activeCallRef.current && !isMuted) {
+        if (autoListenTimerRef.current !== null) {
+          window.clearTimeout(autoListenTimerRef.current);
+        }
+        autoListenTimerRef.current = window.setTimeout(() => {
+          if (activeCallRef.current) {
+            void startListeningRef.current();
+          }
+        }, 2200);
+      }
     },
-    [isMuted],
+    [isMuted, voiceProfile],
   );
 
   const handleUserSpeech = useCallback(
@@ -332,7 +362,12 @@ export function IncomingCallOverlay({
     }
   }, [clearTimers, handleUserSpeech, language, pushCallerTurn]);
 
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
   const handleAccept = (): void => {
+    activeCallRef.current = true;
     setAnswered(true);
     onAnswer();
     ctxRef.current = createFakeCallContext(callerName, language);
@@ -342,7 +377,24 @@ export function IncomingCallOverlay({
   const handleRepeat = (): void => {
     const last = ctxRef.current.lastCallerLine;
     if (!last) return;
-    void speakFakeCallLine(last, language, isMuted);
+    void speakFakeCallLine(last, language, isMuted, voiceProfile);
+  };
+
+  const handleVoicePointerDown = (): void => {
+    if (voiceHoldTimerRef.current !== null) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+    }
+    voiceHoldTimerRef.current = window.setTimeout(() => {
+      voiceHoldTimerRef.current = null;
+      setVoiceProfile((prev) => nextVoiceProfile(prev.id));
+    }, 600);
+  };
+
+  const handleVoicePointerUp = (): void => {
+    if (voiceHoldTimerRef.current !== null) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
+    }
   };
 
   const toggleLanguage = (): void => {
@@ -448,14 +500,22 @@ export function IncomingCallOverlay({
             </button>
           </div>
 
-          <div className="flex w-full items-center gap-2">
+          <div className="flex w-full items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => void startListening()}
-              disabled={isListening}
-              className="flex-1 rounded-xl bg-emerald-600 py-3 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+              onPointerDown={handleVoicePointerDown}
+              onPointerUp={handleVoicePointerUp}
+              onPointerLeave={handleVoicePointerUp}
+              onPointerCancel={handleVoicePointerUp}
+              data-testid="fakecall-voice-btn"
+              className="flex-1 rounded-xl bg-white/10 px-3 py-2.5 text-left text-xs text-white cursor-pointer select-none"
             >
-              {isListening ? 'Listening…' : 'Speak Response'}
+              <span className="block font-bold">
+                Voice: {voiceProfile.label}
+              </span>
+              <span className="block text-[10px] text-white/70">
+                Long-press (0.6s) to switch voice • {isListening ? 'Listening automatically…' : 'Auto-listening active'}
+              </span>
             </button>
             <button
               type="button"
