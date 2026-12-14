@@ -308,6 +308,8 @@ function inferCategory(
     case 'gas_station':
       return 'petrol_station';
     case 'bus_station':
+    case 'bus_stop':
+    case 'platform':
     case 'taxi':
     case 'station':
     case 'subway_entrance':
@@ -344,7 +346,7 @@ export async function fetchRealNearbyHelpPlaces(
     return cached.places;
   }
 
-  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${latitude},${longitude});node["shop"](around:${radiusMeters},${latitude},${longitude});way["shop"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 250;`;
+  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${latitude},${longitude});node["shop"](around:${radiusMeters},${latitude},${longitude});way["shop"](around:${radiusMeters},${latitude},${longitude});node["highway"="bus_stop"](around:${radiusMeters},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 250;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
@@ -361,6 +363,8 @@ export async function fetchRealNearbyHelpPlaces(
       const rawType =
         el.tags?.amenity ??
         el.tags?.shop ??
+        el.tags?.highway ??
+        el.tags?.public_transport ??
         el.tags?.railway ??
         (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
       const category = inferCategory(rawType, el.tags);
@@ -463,19 +467,23 @@ export async function fetchRealNearbyHelpPlaces(
       }
     }
 
-    if (lastHttpStatus !== null) {
-      throw new Error(`Nearby help request failed with HTTP ${lastHttpStatus}`);
-    }
-
-    // Nominatim bounded fallback when Overpass returns 0 POIs
-    const delta = 0.045;
+    // Nominatim bounded fallback when Overpass returns 0 POIs or fails with HTTP 429/502/503/504
+    const delta = Math.max(0.045, Math.min(0.12, radiusMeters / 111000));
     const viewbox = `${longitude - delta},${latitude + delta},${longitude + delta},${latitude - delta}`;
     const categoriesToSearch: Array<{ q: string; cat: HelpCategory }> = [
       { q: 'police', cat: 'police' },
       { q: 'hospital', cat: 'hospital' },
+      { q: 'clinic', cat: 'clinic' },
       { q: 'pharmacy', cat: 'pharmacy' },
+      { q: 'grocery', cat: 'grocery' },
+      { q: 'shop', cat: 'shop' },
+      { q: 'bakery', cat: 'bakery' },
+      { q: 'restaurant', cat: 'restaurant' },
+      { q: 'petrol', cat: 'petrol_station' },
+      { q: 'bus stop', cat: 'public_transport' },
       { q: 'fire station', cat: 'fire_station' },
     ];
+    const nomSeen = new Set<string>();
     const nomResults: NearbyPlace[] = [];
     for (const item of categoriesToSearch) {
       try {
@@ -493,9 +501,13 @@ export async function fetchRealNearbyHelpPlaces(
           const lon = Number(r.lon);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
           const parts = (r.display_name ?? '').split(',');
+          const name = parts[0]?.trim() || item.q;
+          const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
+          if (nomSeen.has(dedupeKey)) continue;
+          nomSeen.add(dedupeKey);
           nomResults.push({
             id: `nom_${item.cat}_${r.place_id ?? Math.random()}`,
-            name: parts[0]?.trim() || item.q,
+            name,
             address: parts.slice(1, 4).join(', ').trim() || 'Nearby area',
             latitude: lat,
             longitude: lon,
@@ -506,10 +518,18 @@ export async function fetchRealNearbyHelpPlaces(
           });
         }
       } catch {
-        // ignore individual Nominatim category failure
+        // ignore individual Nominatim category failure so remaining categories still display
       }
     }
-    return nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
+    if (nomResults.length > 0) {
+      const sorted = nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
+      NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: sorted });
+      return sorted;
+    }
+    if (lastHttpStatus !== null) {
+      throw new Error(`Nearby help request failed with HTTP ${lastHttpStatus}`);
+    }
+    return [];
   } finally {
     clearTimeout(timeoutId);
     externalSignal?.removeEventListener('abort', onAbort);

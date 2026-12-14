@@ -1,0 +1,133 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MapScreen } from '@/components/screens/MapScreen';
+import { changeLanguage } from '@/i18n';
+import { clearNearbyHelpCache, fetchRealNearbyHelpPlaces } from '@/services/location.service';
+import { useLocationStore } from '@/stores/location.store';
+
+describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    clearNearbyHelpCache();
+    vi.restoreAllMocks();
+    await changeLanguage('en');
+    useLocationStore.setState({
+      currentLocation: {
+        latitude: 17.385,
+        longitude: 78.486,
+        accuracy: 10,
+        timestamp: Date.now(),
+      },
+      locationSource: 'live_gps',
+      gpsStatus: 'active',
+      gpsError: null,
+    });
+  });
+
+  it('falls back to Nominatim when Overpass returns HTTP 429/503 and keeps successful categories without Try Again', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/nearby-help')) {
+        return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (u.includes('overpass')) {
+        return new Response('Rate limited', { status: 429 });
+      }
+      if (u.includes('q=grocery')) {
+        return new Response(
+          JSON.stringify([
+            { place_id: 11, lat: '17.386', lon: '78.487', display_name: 'Sri Sai Kirana, Main Road, City' },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.includes('q=bakery')) {
+        return new Response('Upstream error', { status: 503 });
+      }
+      if (u.includes('q=hospital')) {
+        return new Response(
+          JSON.stringify([
+            { place_id: 12, lat: '17.389', lon: '78.489', display_name: 'Area Hospital, Station Road, City' },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<MapScreen defaultOpenHelp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sri Sai Kirana')).toBeInTheDocument();
+      expect(screen.getByText('Area Hospital')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Unable to load nearby locations/i)).not.toBeInTheDocument();
+
+    // Selecting a place opens its details panel with coordinates
+    fireEvent.click(screen.getByText('Sri Sai Kirana'));
+    const details = screen.getByTestId('selected-nearby-place');
+    expect(details).toBeInTheDocument();
+    expect(within(details).getByText(/17\.38600, 78\.48700/)).toBeInTheDocument();
+  });
+
+  it('sorts nearest first, deduplicates, and paginates >25 places with Load More', async () => {
+    const elements = Array.from({ length: 30 }, (_, i) => ({
+      id: 1000 + i,
+      type: 'node',
+      lat: 17.385 + (30 - i) * 0.001,
+      lon: 78.486,
+      tags: { shop: 'convenience', name: `Shop #${30 - i}` },
+    }));
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/nearby-help')) {
+        return new Response(JSON.stringify({ elements }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<MapScreen defaultOpenHelp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Shop #1')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Shop #30')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Load More \(5 remaining\)/i }));
+    expect(screen.getByText('Shop #30')).toBeInTheDocument();
+  });
+
+  it('includes bus stops and translates category chips in Telugu, Hindi, and Marathi', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/nearby-help')) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              { id: 1, type: 'node', lat: 17.386, lon: 78.486, tags: { highway: 'bus_stop', name: 'Main Bus Stop' } },
+              { id: 2, type: 'node', lat: 17.387, lon: 78.486, tags: { shop: 'bakery', name: 'City Bakery' } },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const places = await fetchRealNearbyHelpPlaces(17.385, 78.486);
+    expect(places.some((p) => p.category === 'public_transport')).toBe(true);
+    expect(places.some((p) => p.category === 'bakery')).toBe(true);
+
+    await changeLanguage('te');
+    render(<MapScreen defaultOpenHelp />);
+    expect(screen.getByRole('button', { name: 'బేకరీలు' })).toBeInTheDocument();
+    await changeLanguage('hi');
+    expect(screen.getByRole('button', { name: 'बेकरी' })).toBeInTheDocument();
+    await changeLanguage('mr');
+    expect(screen.getByRole('button', { name: 'बेकरी' })).toBeInTheDocument();
+  });
+});

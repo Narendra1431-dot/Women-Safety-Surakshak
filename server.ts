@@ -135,6 +135,8 @@ function mapCategory(
     case 'gas_station':
       return 'petrol_station';
     case 'bus_station':
+    case 'bus_stop':
+    case 'platform':
     case 'taxi':
     case 'station':
     case 'subway_entrance':
@@ -229,7 +231,7 @@ async function fetchFromOverpass(
   lng: number,
   radiusMeters = DEFAULT_SEARCH_RADIUS_METERS,
 ): Promise<NearbyPlaceDto[]> {
-  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${lat},${lng});node["shop"](around:${radiusMeters},${lat},${lng});way["shop"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 250;`;
+  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${lat},${lng});node["shop"](around:${radiusMeters},${lat},${lng});way["shop"](around:${radiusMeters},${lat},${lng});node["highway"="bus_stop"](around:${radiusMeters},${lat},${lng});node["public_transport"~"^(platform|station)$"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 250;`;
 
   let lastError: Error | null = null;
   for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -261,6 +263,8 @@ async function fetchFromOverpass(
         const rawType =
           el.tags?.amenity ??
           el.tags?.shop ??
+          el.tags?.highway ??
+          el.tags?.public_transport ??
           el.tags?.railway ??
           (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
         const category = mapCategory(rawType, el.tags);

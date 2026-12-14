@@ -135,7 +135,10 @@ export function MapScreen({
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [nearbyLastUpdatedAt, setNearbyLastUpdatedAt] = useState<number | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<NearbyPlace | null>(null);
+  const [nearbyVisibleCount, setNearbyVisibleCount] = useState(25);
   const [refreshingGps, setRefreshingGps] = useState(false);
+  const autoGpsRequestedRef = useRef(false);
   const nearbyRadiusMeters = useSafetySettingsStore((s) => s.nearbyHelpRadiusMeters);
 
   const refreshGps = useCallback(async (): Promise<void> => {
@@ -182,11 +185,22 @@ export function MapScreen({
   );
 
   useEffect(() => {
-    if (viewMode !== 'help' || !currentLocation) return;
+    if (viewMode !== 'help') return;
+    if (!currentLocation) {
+      if (!autoGpsRequestedRef.current && gpsStatus !== 'permission_denied') {
+        autoGpsRequestedRef.current = true;
+        void refreshGps();
+      }
+      return;
+    }
     const controller = new AbortController();
     void loadNearbyHelp(controller.signal);
     return () => controller.abort();
-  }, [currentLocation, loadNearbyHelp, viewMode]);
+  }, [currentLocation, gpsStatus, loadNearbyHelp, refreshGps, viewMode]);
+
+  useEffect(() => {
+    setNearbyVisibleCount(25);
+  }, [helpCategory, nearbySearch, currentLocation]);
 
   const nearbyPlaces = useMemo(() => {
     const q = nearbySearch.trim().toLowerCase();
@@ -674,13 +688,15 @@ export function MapScreen({
               const y = Math.max(14, Math.min(86, 50 - dLat));
               const color = place.category ? HELP_CATEGORY_COLORS[place.category] : '#1890FF';
               return (
-                <a
+                <button
                   key={place.id}
-                  href={buildDirectionsUrl(place.latitude, place.longitude)}
-                  target="_blank"
-                  rel="noreferrer"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedPlace(place);
+                  }}
                   style={{ left: `${x}%`, top: `${y}%` }}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow"
+                  className="absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow cursor-pointer"
                   title={`${place.name} (${formatDistanceLabel(place.distanceKm)})`}
                 >
                   <span
@@ -689,7 +705,7 @@ export function MapScreen({
                   >
                     <MapPin className="h-3.5 w-3.5 text-white" />
                   </span>
-                </a>
+                </button>
               );
             })}
         </div>
@@ -964,12 +980,12 @@ export function MapScreen({
                 {t('radar.refreshGps')}
               </button>
             </div>
-          ) : nearbyLoading ? (
+          ) : nearbyLoading && nearbyPlaces.length === 0 ? (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-stone/15 bg-white p-6 text-xs font-semibold text-stone dark:border-dark-border dark:bg-charcoal dark:text-dark-text-secondary">
               <Loader2 className="h-4 w-4 animate-spin text-shakti-purple" />
               {t('location.findingHelp')}
             </div>
-          ) : nearbyError ? (
+          ) : nearbyError && nearbyPlaces.length === 0 ? (
             <div className="rounded-2xl border border-error-red/30 bg-white p-5 text-center dark:border-dark-border dark:bg-charcoal">
               <p className="text-xs font-semibold text-error-red">{nearbyError}</p>
               <button
@@ -987,16 +1003,79 @@ export function MapScreen({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {nearbyPlaces.map((place) => (
+              {selectedPlace && (
+                <div
+                  data-testid="selected-nearby-place"
+                  className="rounded-2xl border border-shakti-purple/35 bg-shakti-purple/5 p-4 dark:bg-shakti-purple/10"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-extrabold text-ink dark:text-off-white">
+                        {selectedPlace.name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] font-semibold text-shakti-purple">
+                        {selectedPlace.category ? t(HELP_CATEGORY_LABEL_KEY[selectedPlace.category]) : ''} ·{' '}
+                        {formatDistanceLabel(selectedPlace.distanceKm)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPlace(null)}
+                      aria-label={t('common.close')}
+                      className="rounded-full p-1 text-stone hover:bg-white/60 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-xs text-ink dark:text-off-white">{selectedPlace.address}</p>
+                  <p className="mt-1 font-mono text-[11px] text-stone dark:text-dark-text-secondary">
+                    {selectedPlace.latitude.toFixed(5)}, {selectedPlace.longitude.toFixed(5)} (static map coordinates)
+                  </p>
+                  {selectedPlace.phoneNumber && (
+                    <p className="mt-1 font-mono text-xs font-bold text-primary-red">
+                      Tel: {selectedPlace.phoneNumber}
+                    </p>
+                  )}
+                  <div className="mt-3 flex gap-2">
+                    {selectedPlace.phoneNumber && (
+                      <button
+                        type="button"
+                        onClick={() => void placeCall(selectedPlace.phoneNumber!)}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-primary-red px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" />
+                        {selectedPlace.phoneNumber}
+                      </button>
+                    )}
+                    <a
+                      href={buildDirectionsUrl(selectedPlace.latitude, selectedPlace.longitude)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-shakti-purple px-3 py-2 text-xs font-bold text-white"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      {t('location.directions')}
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {nearbyPlaces.slice(0, nearbyVisibleCount).map((place) => (
                 <div
                   key={place.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
+                  onClick={() => setSelectedPlace(place)}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal cursor-pointer hover:border-shakti-purple/30"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate text-sm font-bold text-ink dark:text-off-white">
                         {place.name}
                       </p>
+                      {place.category && (
+                        <span className="shrink-0 rounded-md bg-off-white px-2 py-0.5 text-[10px] font-bold text-shakti-purple dark:bg-near-black">
+                          {t(HELP_CATEGORY_LABEL_KEY[place.category])}
+                        </span>
+                      )}
                       {place.isOpen && (
                         <span className="shrink-0 text-[11px] font-bold text-forest-green">
                           24x7
@@ -1007,13 +1086,16 @@ export function MapScreen({
                       {place.address} · {formatDistanceLabel(place.distanceKm)}
                       {place.openingHoursText ? ` · ${place.openingHoursText}` : ''}
                     </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-stone/80 dark:text-dark-text-secondary">
+                      {place.latitude.toFixed(5)}, {place.longitude.toFixed(5)}
+                    </p>
                     {place.phoneNumber && (
                       <p className="mt-0.5 font-mono text-[11px] font-semibold text-primary-red">
                         Tel: {place.phoneNumber}
                       </p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                     {place.phoneNumber && (
                       <button
                         type="button"
@@ -1038,6 +1120,16 @@ export function MapScreen({
                   </div>
                 </div>
               ))}
+
+              {nearbyPlaces.length > nearbyVisibleCount && (
+                <button
+                  type="button"
+                  onClick={() => setNearbyVisibleCount((c) => c + 25)}
+                  className="w-full rounded-2xl border border-shakti-purple/30 bg-white py-3 text-xs font-bold text-shakti-purple hover:bg-shakti-purple/5 dark:bg-charcoal cursor-pointer"
+                >
+                  Load More ({nearbyPlaces.length - nearbyVisibleCount} remaining)
+                </button>
+              )}
             </div>
           )}
         </div>
