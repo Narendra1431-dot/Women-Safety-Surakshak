@@ -359,6 +359,18 @@ export function HomeScreen({
                   {lastOutcome.message}
                 </p>
               )}
+              {lastOutcome.recipientResults && lastOutcome.recipientResults.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5" data-testid="sos-recipient-statuses">
+                  {lastOutcome.recipientResults.map((r) => (
+                    <span
+                      key={r.phone}
+                      className="rounded-md bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-ink dark:bg-black/40 dark:text-off-white"
+                    >
+                      {r.name}: {r.status.replace(/_/g, ' ')}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="mt-2.5 flex flex-wrap gap-2">
                 {userContacts.length > 0 && lastOutcome.message && (
                   <button

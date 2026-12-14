@@ -760,6 +760,7 @@ export default function App(): React.JSX.Element {
       const names = smsTargets.map((c) => `${c.name} (${c.phone})`);
       const phones = smsTargets.map((c) => c.phone);
       let directSmsAttempted = false;
+      let smsPermissionDenied = false;
 
       if (safetySettings.autoDirectSmsEnabled && isAndroidNativeApp()) {
         try {
@@ -768,7 +769,9 @@ export default function App(): React.JSX.Element {
             recipients: phones,
             message: msg,
           });
-          if (directRes.status === 'SENDING' || directRes.status === 'SENT') {
+          if (directRes.status === 'PERMISSION_REQUIRED') {
+            smsPermissionDenied = true;
+          } else if (directRes.status === 'SENDING' || directRes.status === 'SENT') {
             directSmsAttempted = true;
             smsMode = 'direct_sms';
             smsState = directRes.status;
@@ -789,11 +792,11 @@ export default function App(): React.JSX.Element {
         smsComposerUrl = handoff.url || buildSmsComposerUrl(phones, msg);
         smsMode = 'composer_fallback';
         smsStatus = handoff.opened ? 'handoff_opened' : 'draft_requested';
-        smsState = 'USER_ACTION_REQUIRED';
+        smsState = smsPermissionDenied ? 'PERMISSION_REQUIRED' : 'USER_ACTION_REQUIRED';
         recipientResults = smsTargets.map((t) => ({
           phone: t.phone,
           name: t.name,
-          status: 'USER_ACTION_REQUIRED',
+          status: smsPermissionDenied ? 'PERMISSION_REQUIRED' : 'USER_ACTION_REQUIRED',
         }));
       }
 

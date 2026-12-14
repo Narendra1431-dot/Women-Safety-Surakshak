@@ -259,7 +259,10 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
   executePrimaryCallOnce: async (phone, incidentId, allowDirectCall) => {
     const state = get();
     if (!canExecuteDialerHandoff(state.machine)) {
-      return { callState: 'DIALER_OPENED', dialerResult: null };
+      return {
+        callState: state.lastOutcome?.callState ?? 'CALL_INITIATED',
+        dialerResult: null,
+      };
     }
 
     if (allowDirectCall && isAndroidNativeApp()) {
@@ -291,11 +294,20 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
                 : res.status === 'DEVICE_UNSUPPORTED'
                   ? 'DEVICE_UNSUPPORTED'
                   : res.status === 'DEDUPLICATED'
-                    ? 'DIALER_OPENED'
+                    ? state.lastOutcome?.callState ?? 'CALL_INITIATED'
                     : 'FAILED';
         return { callState, dialerResult };
-      } catch {
-        // fall through to standard dialer handoff
+      } catch (err) {
+        const dialerResult: DialerHandoffResult = {
+          opened: false,
+          status: 'dialer_unavailable',
+          target: phone,
+          error: err instanceof Error ? err.message : 'Native call failed',
+        };
+        set((s) => ({
+          machine: recordDialerHandoff(s.machine, dialerResult),
+        }));
+        return { callState: 'FAILED', dialerResult };
       }
     }
 

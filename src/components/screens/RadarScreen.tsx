@@ -280,6 +280,7 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
             language: ((i18n.language as Language) || 'en'),
             latitude: currentLocation?.latitude ?? null,
             longitude: currentLocation?.longitude ?? null,
+            accuracy: currentLocation?.accuracy ?? null,
             contacts,
           })
         }

@@ -129,6 +129,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var bleAdvertiseCallback: AdvertiseCallback? = null
     private var bleGattServer: BluetoothGattServer? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
+    private val receivedBleAlertHashes = mutableSetOf<Int>()
     private val dispatchedSmsKeys = mutableSetOf<String>()
     private val retriedSmsKeys = mutableSetOf<String>()
     private val pendingSmsBodies = mutableMapOf<String, String>()
@@ -1411,6 +1412,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                     setDataSource(context, uri)
                     isLooping = true
                     setVolume(requestedVol, requestedVol)
+                    setOnErrorListener { _, _, _ ->
+                        stopFakeCallRingtoneInternal()
+                        true
+                    }
                     prepare()
                     start()
                 }
@@ -1564,11 +1569,14 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 val dev = result?.device ?: return
                 val addr = dev.address ?: return
                 discoveredBleDevices[addr] = dev
+                val serviceData = result.scanRecord?.getServiceData(serviceUuid)
+                val advertisedId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
                 val suffix = addr.replace(":", "").takeLast(8).uppercase()
+                val participantId = advertisedId ?: "WS-$suffix"
                 notifyListeners(
                     "onBlePeerDiscovered",
                     JSObject()
-                        .put("participantId", "WS-$suffix")
+                        .put("participantId", participantId)
                         .put("address", addr)
                         .put("rssi", result.rssi)
                 )
@@ -1658,13 +1666,20 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 ) {
                     if (characteristic.uuid == charUuid && value != null) {
                         val payloadStr = String(value, Charsets.UTF_8)
-                        notifyListeners(
-                            "onBleAlertReceived",
-                            JSObject()
-                                .put("fromAddress", device.address ?: "unknown")
-                                .put("payload", payloadStr)
-                                .put("receivedAt", System.currentTimeMillis())
-                        )
+                        val payloadHash = payloadStr.hashCode()
+                        if (receivedBleAlertHashes.add(payloadHash)) {
+                            if (receivedBleAlertHashes.size > 50) {
+                                receivedBleAlertHashes.clear()
+                                receivedBleAlertHashes.add(payloadHash)
+                            }
+                            notifyListeners(
+                                "onBleAlertReceived",
+                                JSObject()
+                                    .put("fromAddress", device.address ?: "unknown")
+                                    .put("payload", payloadStr)
+                                    .put("receivedAt", System.currentTimeMillis())
+                            )
+                        }
                         if (responseNeeded) {
                             bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
                         }
@@ -1690,9 +1705,11 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
                 .setConnectable(true)
                 .build()
+            val rawPid = (call.getString("participantId") ?: "WS-PEER").take(8).toByteArray(Charsets.UTF_8)
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(serviceUuid))
+                .addServiceData(ParcelUuid(serviceUuid), rawPid)
                 .build()
             val advCb = object : AdvertiseCallback() {
                 override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -1766,11 +1783,17 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             val gattRef = dev.connectGatt(context, false, object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        gatt.discoverServices()
+                        if (!gatt.requestMtu(256)) {
+                            gatt.discoverServices()
+                        }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         gatt.close()
                         finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"))
                     }
+                }
+
+                override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                    gatt.discoverServices()
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {

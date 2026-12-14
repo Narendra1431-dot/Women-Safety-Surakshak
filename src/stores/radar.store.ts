@@ -75,6 +75,7 @@ interface RadarState {
     language: Language;
     latitude: number | null;
     longitude: number | null;
+    accuracy?: number | null;
     contacts: EmergencyContact[];
   }) => void;
   cancelActiveAlert: () => void;
@@ -292,6 +293,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     language,
     latitude,
     longitude,
+    accuracy = null,
     contacts,
   }): void => {
     const now = Date.now();
@@ -328,6 +330,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         message: 'I am here. I need emergency help. Please contact me and help.',
         latitude: state.shareLocationEnabled ? latitude : null,
         longitude: state.shareLocationEnabled ? longitude : null,
+        accuracy: state.shareLocationEnabled ? accuracy : null,
         timestamp: Date.now(),
       });
       for (const peer of bleTargets) {
