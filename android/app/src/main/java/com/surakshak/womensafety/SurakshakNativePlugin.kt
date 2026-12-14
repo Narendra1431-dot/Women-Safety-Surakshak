@@ -1,7 +1,9 @@
 package com.surakshak.womensafety
 
 import android.app.NotificationManager
+import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
@@ -123,6 +125,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var activeRecordingStartedAt: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
     private var ringtonePlayer: MediaPlayer? = null
+    private var activeRingtone: Ringtone? = null
+    private var ringtoneToneGenerator: ToneGenerator? = null
+    private var ringtoneBurstRunnable: Runnable? = null
     private var bleScanner: BluetoothLeScanner? = null
     private var bleScanCallback: ScanCallback? = null
     private var bleAdvertiser: BluetoothLeAdvertiser? = null
@@ -1389,7 +1394,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val filter = nm.currentInterruptionFilter
                 if (filter == NotificationManager.INTERRUPTION_FILTER_NONE ||
-                    filter == NotificationManager.INTERRUPTION_FILTER_ALARMS
+                    filter == NotificationManager.INTERRUPTION_FILTER_ALARMS ||
+                    filter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
                 ) {
                     call.resolve(
                         JSObject()
@@ -1402,36 +1408,98 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 }
             }
 
-            try {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                if (uri == null) {
-                    call.resolve(JSObject().put("started", false).put("reason", "no_ringtone_uri"))
-                    return@post
-                }
-                val player = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    setDataSource(context, uri)
-                    isLooping = true
-                    setVolume(requestedVol, requestedVol)
-                    setOnErrorListener { _, _, _ ->
-                        stopFakeCallRingtoneInternal()
-                        true
+            requestTransientAudioFocus()
+
+            val candidateUris = listOfNotNull(
+                try { RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE) } catch (_: Exception) { null },
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ).distinct()
+
+            // 1. Primary: MediaPlayer with USAGE_NOTIFICATION_RINGTONE
+            for (uri in candidateUris) {
+                try {
+                    val player = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        setDataSource(context, uri)
+                        isLooping = true
+                        setVolume(requestedVol, requestedVol)
+                        setOnErrorListener { _, _, _ ->
+                            stopFakeCallRingtoneInternal()
+                            true
+                        }
+                        prepare()
+                        start()
                     }
-                    prepare()
-                    start()
+                    ringtonePlayer = player
+                    call.resolve(
+                        JSObject()
+                            .put("started", true)
+                            .put("ringerMode", ringerLabel)
+                            .put("dndActive", false)
+                            .put("backend", "media_player")
+                    )
+                    return@post
+                } catch (_: Exception) {
+                    stopFakeCallRingtoneInternal()
                 }
-                ringtonePlayer = player
+            }
+
+            // 2. Fallback for Redmi/MIUI scoped ringtone URIs: RingtoneManager.getRingtone
+            for (uri in candidateUris) {
+                try {
+                    val rt = RingtoneManager.getRingtone(context, uri) ?: continue
+                    rt.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        rt.isLooping = true
+                        rt.volume = requestedVol
+                    }
+                    rt.play()
+                    activeRingtone = rt
+                    call.resolve(
+                        JSObject()
+                            .put("started", true)
+                            .put("ringerMode", ringerLabel)
+                            .put("dndActive", false)
+                            .put("backend", "ringtone_manager")
+                    )
+                    return@post
+                } catch (_: Exception) {
+                    stopFakeCallRingtoneInternal()
+                }
+            }
+
+            // 3. Final native fallback when ringer is NORMAL: ToneGenerator on STREAM_RING
+            try {
+                val volPct = (requestedVol * 100f).toInt().coerceIn(15, 100)
+                val tg = ToneGenerator(AudioManager.STREAM_RING, volPct)
+                ringtoneToneGenerator = tg
+                val runnable = object : Runnable {
+                    override fun run() {
+                        if (ringtoneToneGenerator == null) return
+                        try {
+                            ringtoneToneGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1200)
+                        } catch (_: Exception) {}
+                        mainHandler.postDelayed(this, 2200L)
+                    }
+                }
+                ringtoneBurstRunnable = runnable
+                mainHandler.post(runnable)
                 call.resolve(
                     JSObject()
                         .put("started", true)
                         .put("ringerMode", ringerLabel)
                         .put("dndActive", false)
+                        .put("backend", "tone_generator")
                 )
             } catch (e: Exception) {
                 stopFakeCallRingtoneInternal()
@@ -1454,6 +1522,13 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     }
 
     private fun stopFakeCallRingtoneInternal() {
+        ringtoneBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+        ringtoneBurstRunnable = null
+        try { ringtoneToneGenerator?.stopTone() } catch (_: Exception) {}
+        try { ringtoneToneGenerator?.release() } catch (_: Exception) {}
+        ringtoneToneGenerator = null
+        try { activeRingtone?.stop() } catch (_: Exception) {}
+        activeRingtone = null
         try { ringtonePlayer?.stop() } catch (_: Exception) {}
         try { ringtonePlayer?.release() } catch (_: Exception) {}
         ringtonePlayer = null

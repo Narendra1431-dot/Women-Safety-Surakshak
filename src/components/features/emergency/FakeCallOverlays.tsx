@@ -26,6 +26,7 @@ import {
   speakFakeCallLine,
   stopFakeCallAudio,
 } from '@/services/emergency/fakecall.conversation';
+import { sirenService } from '@/services/siren.service';
 import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { formatSecondsAsClock } from '@/utils/date.utils';
 import { useSafetySettingsStore } from '@/stores/safety-settings.store';
@@ -391,6 +392,7 @@ export function IncomingCallOverlay({
     cleanupListenersAndRec();
     setIsListening(false);
     setAvatarState('ENDED');
+    sirenService.stopRingtone();
     void stopFakeCallAudio();
     if (!endedOnceRef.current) {
       endedOnceRef.current = true;
@@ -434,6 +436,7 @@ export function IncomingCallOverlay({
         clearTimers();
         cleanupListenersAndRec();
         setIsListening(false);
+        sirenService.stopRingtone();
         void stopFakeCallAudio();
         if (activeCallRef.current) {
           setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');

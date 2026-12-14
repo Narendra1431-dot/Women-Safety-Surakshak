@@ -57,16 +57,53 @@ class SirenAudioController {
     this.ctx = null;
   }
 
+  private ringtoneGeneration = 0;
+  private ringtoneActive = false;
+
+  isRingtoneActive(): boolean {
+    return this.ringtoneActive;
+  }
+
   startRingtone(volume = 0.95): void {
     this.stopRingtone();
     if (sosAudioSuppressor.isSuppressed()) return;
     const clampedVol = Math.max(0.05, Math.min(1.0, volume));
+    const gen = ++this.ringtoneGeneration;
+    this.ringtoneActive = true;
 
     if (isAndroidNativeApp()) {
-      void SurakshakNative.startFakeCallRingtone({ volume: clampedVol }).catch(() => undefined);
+      void SurakshakNative.startFakeCallRingtone({ volume: clampedVol })
+        .then((res) => {
+          if (gen !== this.ringtoneGeneration || sosAudioSuppressor.isSuppressed()) {
+            void SurakshakNative.stopFakeCallRingtone().catch(() => undefined);
+            return;
+          }
+          if (!res.started) {
+            const systemMuted =
+              res.dndActive ||
+              res.reason === 'device_silent' ||
+              res.reason === 'device_vibrate' ||
+              res.reason === 'dnd_active';
+            if (systemMuted) {
+              this.ringtoneActive = false;
+              return;
+            }
+            // Fallback to WebAudio burst only when native playback errored in normal mode
+            this.startWebRingtoneLoop(clampedVol);
+          }
+        })
+        .catch(() => {
+          if (gen === this.ringtoneGeneration && !sosAudioSuppressor.isSuppressed()) {
+            this.startWebRingtoneLoop(clampedVol);
+          }
+        });
       return;
     }
 
+    this.startWebRingtoneLoop(clampedVol);
+  }
+
+  private startWebRingtoneLoop(clampedVol: number): void {
     if (typeof window === 'undefined') return;
     const AudioCtx =
       window.AudioContext ||
@@ -74,7 +111,7 @@ class SirenAudioController {
     if (!AudioCtx) return;
 
     const playBurst = (): void => {
-      if (sosAudioSuppressor.isSuppressed()) {
+      if (sosAudioSuppressor.isSuppressed() || !this.ringtoneActive) {
         this.stopRingtone();
         return;
       }
@@ -107,6 +144,8 @@ class SirenAudioController {
   }
 
   stopRingtone(): void {
+    this.ringtoneGeneration += 1;
+    this.ringtoneActive = false;
     if (this.ringTimer !== null) {
       window.clearInterval(this.ringTimer);
       this.ringTimer = null;
