@@ -1,0 +1,243 @@
+import { create } from 'zustand';
+import {
+  DEFAULT_MESH_ALERT_MESSAGE,
+  dispatchHybridEmergencyAlert,
+} from '@/services/radar/emergency.service';
+import { generateAnonymousParticipantId } from '@/services/radar/mesh.service';
+import {
+  isInternetOnline,
+  loadWebRadarCapabilities,
+  scanSingleWebBluetoothPeer,
+} from '@/services/radar/radar.service';
+import type {
+  MeshEmergencyRecord,
+  MeshTransportStatus,
+  RadarParticipant,
+  RadarScanState,
+} from '@/types/radar.types';
+import type { EmergencyContact, Language } from '@/types/user.types';
+
+const RADAR_HISTORY_STORAGE_KEY = 'ws_radar_alert_history';
+const MAX_ALERT_HISTORY = 20;
+
+function loadStoredAlertHistory(): MeshEmergencyRecord[] {
+  try {
+    const raw = localStorage.getItem(RADAR_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MeshEmergencyRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredAlertHistory(history: MeshEmergencyRecord[]): void {
+  try {
+    localStorage.setItem(RADAR_HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, MAX_ALERT_HISTORY)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+interface RadarState {
+  anonymousId: string;
+  scanState: RadarScanState;
+  bluetoothStatus: MeshTransportStatus;
+  wifiAwareStatus: MeshTransportStatus;
+  internetConnected: boolean;
+  shareLocationEnabled: boolean;
+  relayEnabled: boolean;
+  participants: RadarParticipant[];
+  activeAlert: MeshEmergencyRecord | null;
+  alertHistory: MeshEmergencyRecord[];
+  customMessage: string;
+  lastError: string | null;
+
+  initializeRadar: () => Promise<void>;
+  startRadar: () => Promise<void>;
+  stopRadar: () => void;
+  setInternetConnected: (online: boolean) => void;
+  setShareLocationEnabled: (enabled: boolean) => void;
+  setRelayEnabled: (enabled: boolean) => void;
+  setCustomMessage: (message: string) => void;
+  rotateAnonymousId: () => void;
+  pairViaWebBluetooth: () => Promise<void>;
+  requestPeerConnection: (participantId: string) => void;
+  respondPeerConnection: (participantId: string, accepted: boolean) => void;
+  receivePeerAck: (alertId: string) => void;
+  sendEmergencyAlert: (params: {
+    senderName: string;
+    language: Language;
+    latitude: number | null;
+    longitude: number | null;
+    contacts: EmergencyContact[];
+  }) => void;
+  cancelActiveAlert: () => void;
+}
+
+export const useRadarStore = create<RadarState>((set, get) => ({
+  anonymousId: generateAnonymousParticipantId(),
+  scanState: 'idle',
+  bluetoothStatus: 'unsupported',
+  wifiAwareStatus: 'unsupported',
+  internetConnected: isInternetOnline(),
+  shareLocationEnabled: false,
+  relayEnabled: true,
+  participants: [],
+  activeAlert: null,
+  alertHistory: loadStoredAlertHistory(),
+  customMessage: DEFAULT_MESH_ALERT_MESSAGE,
+  lastError: null,
+
+  initializeRadar: async (): Promise<void> => {
+    const caps = await loadWebRadarCapabilities();
+    set((state) => ({
+      anonymousId: state.anonymousId || caps.anonymousId,
+      bluetoothStatus: caps.bluetoothStatus,
+      wifiAwareStatus: caps.wifiAwareStatus,
+      internetConnected: caps.internetConnected,
+    }));
+  },
+
+  startRadar: async (): Promise<void> => {
+    const caps = await loadWebRadarCapabilities();
+    set({
+      bluetoothStatus: caps.bluetoothStatus === 'ready' ? 'active' : caps.bluetoothStatus,
+      wifiAwareStatus: caps.wifiAwareStatus,
+      internetConnected: caps.internetConnected,
+      scanState: 'scanning',
+      lastError: null,
+    });
+  },
+
+  stopRadar: (): void => {
+    set((state) => ({
+      scanState: 'idle',
+      bluetoothStatus: state.bluetoothStatus === 'active' ? 'ready' : state.bluetoothStatus,
+      participants: [],
+    }));
+  },
+
+  setInternetConnected: (online: boolean): void => {
+    set({ internetConnected: online });
+  },
+
+  setShareLocationEnabled: (enabled: boolean): void => {
+    set({ shareLocationEnabled: enabled });
+  },
+
+  setRelayEnabled: (enabled: boolean): void => {
+    set({ relayEnabled: enabled });
+  },
+
+  setCustomMessage: (message: string): void => {
+    set({ customMessage: message });
+  },
+
+  rotateAnonymousId: (): void => {
+    set({ anonymousId: generateAnonymousParticipantId() });
+  },
+
+  pairViaWebBluetooth: async (): Promise<void> => {
+    const { status, participant } = await scanSingleWebBluetoothPeer();
+    set((state) => {
+      if (!participant) {
+        return { bluetoothStatus: status };
+      }
+      const exists = state.participants.some((p) => p.participantId === participant.participantId);
+      return {
+        bluetoothStatus: status,
+        participants: exists ? state.participants : [participant, ...state.participants],
+      };
+    });
+  },
+
+  requestPeerConnection: (participantId: string): void => {
+    set((state) => ({
+      participants: state.participants.map((p) =>
+        p.participantId === participantId ? { ...p, connectionStatus: 'requested' } : p,
+      ),
+    }));
+  },
+
+  respondPeerConnection: (participantId: string, accepted: boolean): void => {
+    set((state) => ({
+      participants: state.participants.map((p) =>
+        p.participantId === participantId
+          ? {
+              ...p,
+              connectionStatus: accepted ? 'connected' : 'declined',
+              consentApproved: accepted,
+            }
+          : p,
+      ),
+    }));
+  },
+
+  receivePeerAck: (alertId: string): void => {
+    set((state) => {
+      const nextHistory = state.alertHistory.map((item) =>
+        item.alertId === alertId
+          ? { ...item, ackStatus: 'delivered' as const, ackCount: item.ackCount + 1 }
+          : item,
+      );
+      saveStoredAlertHistory(nextHistory);
+      const nextActive =
+        state.activeAlert && state.activeAlert.alertId === alertId
+          ? {
+              ...state.activeAlert,
+              ackStatus: 'delivered' as const,
+              ackCount: state.activeAlert.ackCount + 1,
+            }
+          : state.activeAlert;
+      return {
+        activeAlert: nextActive,
+        alertHistory: nextHistory,
+      };
+    });
+  },
+
+  sendEmergencyAlert: ({
+    senderName,
+    language,
+    latitude,
+    longitude,
+    contacts,
+  }): void => {
+    const state = get();
+    const alertId = `alert_${Date.now()}_${state.anonymousId}`;
+    const record = dispatchHybridEmergencyAlert({
+      alertId,
+      anonymousId: state.anonymousId,
+      senderName,
+      language,
+      message: state.customMessage,
+      shareLocation: state.shareLocationEnabled,
+      latitude,
+      longitude,
+      contacts,
+      discoveredPeerCount: state.participants.length,
+    });
+    const nextHistory = [record, ...state.alertHistory].slice(0, MAX_ALERT_HISTORY);
+    saveStoredAlertHistory(nextHistory);
+    set({ activeAlert: record, alertHistory: nextHistory });
+  },
+
+  cancelActiveAlert: (): void => {
+    const state = get();
+    const current = state.activeAlert;
+    if (!current) return;
+    const cancelled: MeshEmergencyRecord = {
+      ...current,
+      ackStatus: 'cancelled',
+    };
+    const nextHistory = state.alertHistory.map((item) =>
+      item.alertId === current.alertId ? cancelled : item,
+    );
+    saveStoredAlertHistory(nextHistory);
+    set({
+      activeAlert: cancelled,
+      alertHistory: nextHistory,
+    });
+  },
+}));

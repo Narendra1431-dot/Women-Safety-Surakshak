@@ -1,0 +1,122 @@
+import type { Timestamp } from '@/types/common.types';
+
+export type UnsafeAreaCategory = 'poorly_lit' | 'isolated' | 'harassment_reported' | 'other';
+export type UnsafeAreaStatus = 'pending' | 'approved';
+export type PinColor = 'orange' | 'red';
+export type SafeJourneyStatus = 'active' | 'arrived' | 'alert_sent' | 'cancelled';
+
+export type GpsStatus =
+  | 'acquiring'
+  | 'active'
+  | 'last_known'
+  | 'disabled'
+  | 'permission_denied'
+  | 'unavailable';
+
+export type LocationSource = 'live_gps' | 'last_known' | null;
+
+export interface LocationData {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+  timestamp: number;
+}
+
+export type LiveLocationStatus = 'active' | 'arrived' | 'ended' | 'lost_contact';
+export type LiveTrackingProfile = 'moving' | 'walking' | 'stationary' | 'low_battery';
+
+export interface LiveLocationTelemetry {
+  accuracy?: number;
+  speed?: number;
+  heading?: number;
+  batteryLevel?: number;
+  isCharging?: boolean;
+  trackingProfile?: LiveTrackingProfile;
+}
+
+export interface PlaceLocation {
+  name: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface LiveLocationSession extends LiveLocationTelemetry {
+  id: string;
+  userId: string;
+  deviceId?: string;
+  latitude: number;
+  longitude: number;
+  locationUrl: string;
+  sharedWithUserIds: string[];
+  startedAt: Timestamp;
+  expiresAt: Timestamp;
+  isActive: boolean;
+  shareToken?: string;
+  status?: LiveLocationStatus;
+  lastFixAt?: Timestamp;
+  destination?: PlaceLocation;
+  eta?: { minutes: number; computedAt: Timestamp };
+}
+
+export interface LiveLocationPoint {
+  latitude: number;
+  longitude: number;
+  recordedAt: Timestamp;
+}
+
+export interface SafeJourneySession {
+  id: string;
+  userId: string;
+  destinationName: string;
+  destinationLatitude: number;
+  destinationLongitude: number;
+  etaMinutes: number;
+  sharedWithUserIds: string[];
+  startedAt: Timestamp;
+  expectedArrivalAt: Timestamp;
+  status: SafeJourneyStatus;
+}
+
+export type HelpCategory = 'police' | 'hospital' | 'fire_station' | 'pharmacy';
+
+export interface NearbyPlace {
+  id: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  isOpen: boolean | null;
+  distanceKm: number;
+  phoneNumber?: string;
+  category?: HelpCategory;
+}
+
+export interface UnsafeArea {
+  id: string;
+  reportedBy: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  title: string;
+  description: string;
+  category: UnsafeAreaCategory;
+  status: UnsafeAreaStatus;
+  pinColor: PinColor;
+  upvotes: number;
+  downvotes: number;
+  voterIds: string[];
+  createdAt: Timestamp;
+}
+
+export interface IncidentReport {
+  id: string;
+  reportedBy: string;
+  title: string;
+  description: string;
+  category: UnsafeAreaCategory;
+  latitude: number | null;
+  longitude: number | null;
+  locationLabel: string;
+  isAnonymous: boolean;
+  createdAt: number;
+}

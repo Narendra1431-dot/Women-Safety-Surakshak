@@ -1,0 +1,52 @@
+import { COLORS } from '@/constants/colors';
+import type { HelpCategory, PinColor, UnsafeAreaCategory } from '@/types/location.types';
+
+export const PIN_HEX: Record<PinColor, string> = {
+  orange: COLORS.SAFFRON,
+  red: COLORS.PRIMARY_RED,
+};
+
+export const PIN_CIRCLE_STROKE: Record<PinColor, string> = {
+  orange: 'rgba(250,140,22,0.5)',
+  red: 'rgba(212,56,13,0.5)',
+};
+
+export const PIN_CIRCLE_FILL: Record<PinColor, string> = {
+  orange: 'rgba(250,140,22,0.1)',
+  red: 'rgba(212,56,13,0.1)',
+};
+
+export const UNSAFE_CATEGORY_LABEL_KEY: Record<UnsafeAreaCategory, string> = {
+  poorly_lit: 'map.poorlyLit',
+  isolated: 'map.isolated',
+  harassment_reported: 'map.harassmentReported',
+  other: 'map.other',
+};
+
+export const UNSAFE_AREA_CATEGORIES: readonly UnsafeAreaCategory[] = [
+  'poorly_lit',
+  'isolated',
+  'harassment_reported',
+  'other',
+];
+
+export const HELP_CATEGORIES: readonly HelpCategory[] = [
+  'police',
+  'hospital',
+  'fire_station',
+  'pharmacy',
+];
+
+export const HELP_CATEGORY_LABEL_KEY: Record<HelpCategory, string> = {
+  police: 'location.policeStations',
+  hospital: 'location.hospitals',
+  fire_station: 'location.fireStations',
+  pharmacy: 'location.pharmacies',
+};
+
+export const HELP_CATEGORY_COLORS: Record<HelpCategory, string> = {
+  police: COLORS.POLICE_BLUE,
+  hospital: COLORS.HOSPITAL_RED,
+  fire_station: COLORS.SAFFRON,
+  pharmacy: COLORS.PHARMACY_GREEN,
+};

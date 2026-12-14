@@ -1,0 +1,339 @@
+import { SMS_SEGMENT_LIMITS } from '@/constants/config';
+import type { Language } from '@/types/user.types';
+
+interface SOSTemplateInput {
+  name: string;
+  locationUrl: string;
+  time: string;
+}
+
+interface LowBatteryTemplateInput {
+  name: string;
+  locationUrl: string;
+}
+
+interface SafeJourneyTemplateInput {
+  name: string;
+  destination: string;
+  etaTime: string;
+  locationUrl: string;
+}
+
+interface SafeJourneyEtaExtendedTemplateInput {
+  name: string;
+  destination: string;
+  newEtaTime: string;
+}
+
+interface SafeJourneyCancelledTemplateInput {
+  name: string;
+  destination: string;
+}
+
+interface SafeJourneyArrivedTemplateInput {
+  name: string;
+  destination: string;
+}
+
+interface LiveLocationTemplateInput {
+  name: string;
+  locationUrl: string;
+  untilTime: string;
+}
+
+interface CheckInMissedTemplateInput {
+  name: string;
+  locationUrl: string;
+}
+
+const SOS_TEMPLATES: Record<Language, (input: SOSTemplateInput) => string> = {
+  en: ({ name, locationUrl, time }) =>
+    `EMERGENCY SOS from ${name}!\nLocation: ${locationUrl}\nTime: ${time}\nPlease help or call 112.\n— Women Safety`,
+  hi: ({ name, locationUrl, time }) =>
+    `${name} की ओर से आपातकालीन SOS!\nस्थान: ${locationUrl}\nसमय: ${time}\nकृपया मदद करें या 112 पर कॉल करें।\n— Women Safety`,
+  mr: ({ name, locationUrl, time }) =>
+    `${name} कडून आणीबाणी SOS!\nस्थान: ${locationUrl}\nवेळ: ${time}\nकृपया मदत करा किंवा 112 वर कॉल करा.\n— Women Safety`,
+};
+
+const LOW_BATTERY_TEMPLATES: Record<Language, (input: LowBatteryTemplateInput) => string> = {
+  en: ({ name, locationUrl }) =>
+    `${name}'s phone battery is critically low (<20%).\nLast known location: ${locationUrl}\n— Women Safety`,
+  hi: ({ name, locationUrl }) =>
+    `${name} के फ़ोन की बैटरी बहुत कम है (<20%)।\nअंतिम ज्ञात स्थान: ${locationUrl}\n— Women Safety`,
+  mr: ({ name, locationUrl }) =>
+    `${name} यांच्या फोनची बॅटरी अत्यंत कमी आहे (<20%).\nशेवटचे स्थान: ${locationUrl}\n— Women Safety`,
+};
+
+const SAFE_JOURNEY_TEMPLATES: Record<Language, (input: SafeJourneyTemplateInput) => string> = {
+  en: ({ name, destination, etaTime, locationUrl }) =>
+    `${name} has not checked in as safe for their journey to ${destination} (ETA ${etaTime}).\n` +
+    `Last known location: ${locationUrl}\n` +
+    `Please check on her immediately.\n` +
+    `— Women Safety`,
+  hi: ({ name, destination, etaTime, locationUrl }) =>
+    `${name} अपनी ${destination} की यात्रा (अनुमानित समय ${etaTime}) के लिए सुरक्षित नहीं पहुँची हैं।\n` +
+    `अंतिम स्थान: ${locationUrl}\n` +
+    `कृपया उनसे तुरंत संपर्क करें।\n` +
+    `— Women Safety`,
+  mr: ({ name, destination, etaTime, locationUrl }) =>
+    `${name} आपल्या ${destination} च्या प्रवासासाठी (अपेक्षित वेळ ${etaTime}) सुरक्षित पोहोचल्या नाहीत.\n` +
+    `शेवटचे स्थान: ${locationUrl}\n` +
+    `कृपया त्यांच्याशी तातडीने संपर्क साधा.\n` +
+    `— Women Safety`,
+};
+
+const SAFE_JOURNEY_START_TEMPLATES: Record<Language, (input: SafeJourneyTemplateInput) => string> =
+  {
+    en: ({ name, destination, etaTime, locationUrl }) =>
+      `${name} started a Safe Journey to ${destination}.\n` +
+      `Expected arrival: ${etaTime}.\n` +
+      `Current location: ${locationUrl}\n` +
+      `— Women Safety`,
+    hi: ({ name, destination, etaTime, locationUrl }) =>
+      `${name} ने ${destination} के लिए सेफ जर्नी शुरू की है।\n` +
+      `अनुमानित पहुँच समय: ${etaTime}।\n` +
+      `वर्तमान स्थान: ${locationUrl}\n` +
+      `— Women Safety`,
+    mr: ({ name, destination, etaTime, locationUrl }) =>
+      `${name} ने ${destination} साठी सेफ जर्नी सुरू केली आहे.\n` +
+      `अपेक्षित पोहोचण्याची वेळ: ${etaTime}.\n` +
+      `सध्याचे स्थान: ${locationUrl}\n` +
+      `— Women Safety`,
+  };
+
+const SAFE_JOURNEY_ETA_EXTENDED_TEMPLATES: Record<
+  Language,
+  (input: SafeJourneyEtaExtendedTemplateInput) => string
+> = {
+  en: ({ name, destination, newEtaTime }) =>
+    `${name} extended her ETA for the Safe Journey to ${destination}.\n` +
+    `New expected arrival: ${newEtaTime}.\n` +
+    `— Women Safety`,
+  hi: ({ name, destination, newEtaTime }) =>
+    `${name} ने ${destination} की सेफ जर्नी का अनुमानित समय बढ़ा दिया है।\n` +
+    `नया अनुमानित समय: ${newEtaTime}।\n` +
+    `— Women Safety`,
+  mr: ({ name, destination, newEtaTime }) =>
+    `${name} ने ${destination} च्या प्रवासासाठी पोहोचण्याची वेळ वाढवली आहे.\n` +
+    `नवीन पोहोचण्याची वेळ: ${newEtaTime}.\n` +
+    `— Women Safety`,
+};
+
+const SAFE_JOURNEY_ARRIVED_TEMPLATES: Record<
+  Language,
+  (input: SafeJourneyArrivedTemplateInput) => string
+> = {
+  en: ({ name, destination }) =>
+    `Women Safety: ${name} has arrived safely at ${destination}. Safe Journey tracking completed.`,
+  hi: ({ name, destination }) =>
+    `Women Safety: ${name} ${destination} पर सुरक्षित पहुँच चुकी हैं। सेफ जर्नी ट्रैकिंग पूरी हुई।`,
+  mr: ({ name, destination }) =>
+    `Women Safety: ${name} ${destination} येथे सुरक्षित पोहोचल्या आहेत. सेफ जर्नी ट्रॅकिंग पूर्ण झाले.`,
+};
+
+const SAFE_JOURNEY_CANCELLED_TEMPLATES: Record<
+  Language,
+  (input: SafeJourneyCancelledTemplateInput) => string
+> = {
+  en: ({ name, destination }) => `Women Safety: ${name} has ended the Safe Journey to ${destination}.`,
+  hi: ({ name, destination }) => `Women Safety: ${name} ने ${destination} की सेफ जर्नी समाप्त कर दी है।`,
+  mr: ({ name, destination }) =>
+    `Women Safety: ${name} ने ${destination} चा सेफ जर्नी प्रवास समाप्त केला आहे.`,
+};
+
+const LIVE_LOCATION_TEMPLATES: Record<Language, (input: LiveLocationTemplateInput) => string> = {
+  en: ({ name, locationUrl, untilTime }) =>
+    `${name} is sharing her location with you until ${untilTime}.\n` +
+    `Location: ${locationUrl}\n` +
+    `— Women Safety`,
+  hi: ({ name, locationUrl, untilTime }) =>
+    `${name} ${untilTime} तक आपके साथ अपना स्थान साझा कर रही हैं।\n` +
+    `स्थान: ${locationUrl}\n` +
+    `— Women Safety`,
+  mr: ({ name, locationUrl, untilTime }) =>
+    `${name} ${untilTime} पर्यंत तुमच्यासोबत त्यांचे स्थान शेअर करत आहेत.\n` +
+    `स्थान: ${locationUrl}\n` +
+    `— Women Safety`,
+};
+
+const CHECKIN_MISSED_TEMPLATES: Record<Language, (input: CheckInMissedTemplateInput) => string> = {
+  en: ({ name, locationUrl }) =>
+    `${name} has missed her Safe Check-In and could not be reached.\n` +
+    `Last known location: ${locationUrl}\n` +
+    `Please check on her immediately.\n` +
+    `— Women Safety`,
+  hi: ({ name, locationUrl }) =>
+    `${name} ने अपना सुरक्षित चेक-इन नहीं किया और उनसे संपर्क नहीं हो पाया।\n` +
+    `अंतिम स्थान: ${locationUrl}\n` +
+    `कृपया उनसे तुरंत संपर्क करें।\n` +
+    `— Women Safety`,
+  mr: ({ name, locationUrl }) =>
+    `${name} ने सुरक्षित चेक-इन केले नाही आणि त्यांच्याशी संपर्क होऊ शकला नाही।\n` +
+    `शेवटचे स्थान: ${locationUrl}\n` +
+    `कृपया त्यांच्याशी तातडीने संपर्क साधा।\n` +
+    `— Women Safety`,
+};
+
+export interface SMSCharacterCount {
+  isUnicode: boolean;
+  charCount: number;
+  segmentLimit: number;
+  segments: number;
+  remainingInSegment: number;
+}
+
+const GSM_7_REGEX =
+  /^[@£$¥èéùìòÇ\r\nØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\[~\]|€]*$/;
+
+export function isGsm7String(text: string): boolean {
+  return GSM_7_REGEX.test(text);
+}
+
+export function calculateSMSCharacterCount(text: string): SMSCharacterCount {
+  const isUnicode = !isGsm7String(text);
+  const charCount = Array.from(text).length;
+  const { single: singleLimit, multi: multiLimit } = isUnicode
+    ? SMS_SEGMENT_LIMITS.UCS2
+    : SMS_SEGMENT_LIMITS.GSM7;
+
+  const segments =
+    charCount <= singleLimit
+      ? charCount === 0
+        ? 1
+        : Math.ceil(charCount / singleLimit)
+      : Math.ceil(charCount / multiLimit);
+
+  const segmentLimit = charCount <= singleLimit ? singleLimit : segments * multiLimit;
+  const remainingInSegment =
+    charCount <= singleLimit ? singleLimit - charCount : segments * multiLimit - charCount;
+
+  return {
+    isUnicode,
+    charCount,
+    segmentLimit,
+    segments: Math.max(1, segments),
+    remainingInSegment,
+  };
+}
+
+export function interpolateSOSTemplate(
+  template: string,
+  variables: { name: string; locationUrl: string; battery?: string | number | null | undefined },
+): string {
+  let batteryStr = 'N/A';
+  if (variables.battery !== undefined && variables.battery !== null) {
+    if (typeof variables.battery === 'number') {
+      if (variables.battery >= 0) {
+        const pct =
+          variables.battery <= 1
+            ? Math.round(variables.battery * 100)
+            : Math.round(variables.battery);
+        batteryStr = `${pct}%`;
+      }
+    } else {
+      batteryStr = String(variables.battery);
+    }
+  }
+
+  return template
+    .replace(/\{name\}/gi, () => variables.name)
+    .replace(/\{location\}/gi, () => variables.locationUrl)
+    .replace(/\{battery\}/gi, () => batteryStr);
+}
+
+export function buildSOSMessage(
+  name: string,
+  locationUrl: string,
+  language: Language,
+  customTemplate?: string | null,
+  batteryLevel?: number | null,
+): string {
+  if (typeof customTemplate === 'string' && customTemplate.trim().length > 0) {
+    const trimmed = customTemplate.trim();
+    let message = interpolateSOSTemplate(trimmed, {
+      name,
+      locationUrl,
+      battery: batteryLevel,
+    });
+    if (!/\{location\}/i.test(trimmed)) {
+      message = `${message}\n${locationUrl}`;
+    }
+    return message;
+  }
+
+  return SOS_TEMPLATES[language]({
+    name,
+    locationUrl,
+    time: new Date().toLocaleString('en-IN'),
+  });
+}
+
+export function buildLowBatteryMessage(
+  name: string,
+  locationUrl: string,
+  language: Language,
+): string {
+  return LOW_BATTERY_TEMPLATES[language]({ name, locationUrl });
+}
+
+export function buildSafeJourneyMessage(
+  name: string,
+  destination: string,
+  etaTime: string,
+  locationUrl: string,
+  language: Language,
+): string {
+  return SAFE_JOURNEY_TEMPLATES[language]({ name, destination, etaTime, locationUrl });
+}
+
+export function buildSafeJourneyStartMessage(
+  name: string,
+  destination: string,
+  etaTime: string,
+  locationUrl: string,
+  language: Language,
+): string {
+  return SAFE_JOURNEY_START_TEMPLATES[language]({ name, destination, etaTime, locationUrl });
+}
+
+export function buildSafeJourneyEtaExtendedMessage(
+  name: string,
+  destination: string,
+  newEtaTime: string,
+  language: Language,
+): string {
+  return SAFE_JOURNEY_ETA_EXTENDED_TEMPLATES[language]({ name, destination, newEtaTime });
+}
+
+export function buildSafeJourneyArrivedMessage(
+  name: string,
+  destination: string,
+  language: Language,
+): string {
+  return SAFE_JOURNEY_ARRIVED_TEMPLATES[language]({ name, destination });
+}
+
+export function buildSafeJourneyCancelledMessage(
+  name: string,
+  destination: string,
+  language: Language,
+): string {
+  return SAFE_JOURNEY_CANCELLED_TEMPLATES[language]({ name, destination });
+}
+
+export function buildLiveLocationMessage(
+  name: string,
+  locationUrl: string,
+  untilTime: string,
+  language: Language,
+): string {
+  return LIVE_LOCATION_TEMPLATES[language]({ name, locationUrl, untilTime });
+}
+
+export function buildCheckInMissedMessage(
+  name: string,
+  locationUrl: string,
+  language: Language,
+): string {
+  return CHECKIN_MISSED_TEMPLATES[language]({ name, locationUrl });
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Surakshak — Women Safety App",
+  "description": "Har Kadam, Surakshit — Women's safety dashboard with one-tap SOS, siren, fake call, live location tracking, safe journey watchdog, calculator disguise mode, and offline legal & safety hub.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
