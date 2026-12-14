@@ -178,6 +178,8 @@ export interface SurakshakNativePluginInterface {
     sent: boolean;
     status: string;
     ack?: boolean;
+    chunks?: number;
+    mtu?: number;
     error?: string;
   }>;
   saveSecureItem(options: { key: string; value: string }): Promise<{ saved: boolean }>;
@@ -225,6 +227,10 @@ export interface SurakshakNativePluginInterface {
   addListener(
     eventName: 'onBleScanError',
     listenerFunc: (data: { code: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBleScanTimeout',
+    listenerFunc: (data: { timedOut: boolean }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBleAlertReceived',

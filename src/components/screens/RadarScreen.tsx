@@ -37,6 +37,9 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
   const participants = useRadarStore((s) => s.participants);
   const activeAlert = useRadarStore((s) => s.activeAlert);
   const alertHistory = useRadarStore((s) => s.alertHistory);
+  const receivedAlerts = useRadarStore((s) => s.receivedAlerts);
+  const bleDeliveryNote = useRadarStore((s) => s.bleDeliveryNote);
+  const lastError = useRadarStore((s) => s.lastError);
   const customMessage = useRadarStore((s) => s.customMessage);
 
   const initializeRadar = useRadarStore((s) => s.initializeRadar);
@@ -50,6 +53,7 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
   const pairViaWebBluetooth = useRadarStore((s) => s.pairViaWebBluetooth);
   const requestPeerConnection = useRadarStore((s) => s.requestPeerConnection);
   const respondPeerConnection = useRadarStore((s) => s.respondPeerConnection);
+  const sendDirectPeerAlert = useRadarStore((s) => s.sendDirectPeerAlert);
   const sendEmergencyAlert = useRadarStore((s) => s.sendEmergencyAlert);
   const cancelActiveAlert = useRadarStore((s) => s.cancelActiveAlert);
 
@@ -140,6 +144,54 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
         relayCount={relayCount}
         onlineCount={onlineCount}
       />
+
+      {lastError && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+          {lastError}
+        </div>
+      )}
+
+      {bleDeliveryNote && (
+        <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-xs font-medium text-ink dark:text-off-white">
+          {bleDeliveryNote}
+        </div>
+      )}
+
+      {receivedAlerts.length > 0 && (
+        <div className="rounded-3xl border border-error-red/40 bg-error-red/10 p-4">
+          <h2 className="text-xs font-extrabold uppercase tracking-wider text-error-red">
+            Incoming BLE Emergency Alerts ({receivedAlerts.length})
+          </h2>
+          <div className="mt-2 space-y-2">
+            {receivedAlerts.slice(0, 5).map((rx) => (
+              <div
+                key={rx.id}
+                className="rounded-2xl border border-error-red/25 bg-white p-3 text-xs dark:bg-charcoal"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-error-red">{rx.senderId}</span>
+                  <span className="text-[11px] text-stone dark:text-dark-text-secondary">
+                    {formatTimestamp(new Date(rx.timestamp))}
+                  </span>
+                </div>
+                <p className="mt-1 font-medium text-ink dark:text-off-white">{rx.message}</p>
+                {rx.latitude !== null && rx.longitude !== null && (
+                  <a
+                    href={`https://maps.google.com/?q=${rx.latitude},${rx.longitude}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1.5 inline-flex items-center gap-1 font-bold text-shakti-purple underline"
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    {rx.latitude.toFixed(5)}, {rx.longitude.toFixed(5)}
+                    {rx.accuracy !== null ? ` (±${Math.round(rx.accuracy)}m)` : ''}
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* REAL-TIME GPS STATUS CARD */}
       <div className="flex items-center justify-between gap-3 rounded-2xl border border-stone/15 bg-white px-4 py-3 dark:border-dark-border dark:bg-charcoal">
@@ -337,6 +389,16 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
         onScanWebBluetooth={() => void pairViaWebBluetooth()}
         onRequestConnection={requestPeerConnection}
         onRespondConnection={respondPeerConnection}
+        bleDeliveryNote={bleDeliveryNote}
+        onSendDirectAlert={(participantId) =>
+          void sendDirectPeerAlert({
+            participantId,
+            language: ((i18n.language as Language) || 'en'),
+            latitude: currentLocation?.latitude ?? null,
+            longitude: currentLocation?.longitude ?? null,
+            accuracy: currentLocation?.accuracy ?? null,
+          })
+        }
       />
 
       {privacyOpen && (

@@ -5,6 +5,7 @@ import {
   DEFAULT_MESH_ALERT_MESSAGE,
   dispatchHybridEmergencyAlert,
 } from '@/services/radar/emergency.service';
+import { parseBleEmergencyPayload } from '@/services/radar/ble-protocol';
 import { generateAnonymousParticipantId } from '@/services/radar/mesh.service';
 import {
   isInternetOnline,
@@ -43,6 +44,18 @@ function saveStoredAlertHistory(history: MeshEmergencyRecord[]): void {
   }
 }
 
+export interface ReceivedBleAlert {
+  id: string;
+  fromAddress: string;
+  senderId: string;
+  message: string;
+  latitude: number | null;
+  longitude: number | null;
+  accuracy: number | null;
+  timestamp: number;
+  incidentId?: string | null;
+}
+
 interface RadarState {
   anonymousId: string;
   scanState: RadarScanState;
@@ -54,6 +67,8 @@ interface RadarState {
   participants: RadarParticipant[];
   activeAlert: MeshEmergencyRecord | null;
   alertHistory: MeshEmergencyRecord[];
+  receivedAlerts: ReceivedBleAlert[];
+  bleDeliveryNote: string | null;
   customMessage: string;
   lastError: string | null;
   lastAlertTapAt: number;
@@ -70,6 +85,13 @@ interface RadarState {
   requestPeerConnection: (participantId: string) => void;
   respondPeerConnection: (participantId: string, accepted: boolean) => void;
   receivePeerAck: (alertId: string) => void;
+  sendDirectPeerAlert: (params: {
+    participantId: string;
+    language: Language;
+    latitude: number | null;
+    longitude: number | null;
+    accuracy?: number | null;
+  }) => Promise<void>;
   sendEmergencyAlert: (params: {
     senderName: string;
     language: Language;
@@ -92,6 +114,8 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   participants: [],
   activeAlert: null,
   alertHistory: loadStoredAlertHistory(),
+  receivedAlerts: [],
+  bleDeliveryNote: null,
   customMessage: DEFAULT_MESH_ALERT_MESSAGE,
   lastError: null,
   lastAlertTapAt: 0,
@@ -158,21 +182,68 @@ export const useRadarStore = create<RadarState>((set, get) => ({
           });
         });
         void SurakshakNative.addListener('onBleAlertReceived', (ev) => {
+          const parsed = parseBleEmergencyPayload(ev.payload);
+          const rxItem: ReceivedBleAlert = {
+            id: parsed?.alertId ?? `ble_rx_${ev.fromAddress}_${ev.receivedAt}`,
+            fromAddress: ev.fromAddress,
+            senderId: parsed?.senderId ?? ev.fromAddress,
+            message: parsed?.message ?? ev.payload,
+            latitude: parsed?.latitude ?? null,
+            longitude: parsed?.longitude ?? null,
+            accuracy: parsed?.accuracy ?? null,
+            timestamp: parsed?.timestamp ?? ev.receivedAt,
+            incidentId: parsed?.incidentId ?? null,
+          };
+          set((state) => ({
+            receivedAlerts: [
+              rxItem,
+              ...state.receivedAlerts.filter((a) => a.id !== rxItem.id),
+            ].slice(0, MAX_ALERT_HISTORY),
+          }));
           useAlertHistoryStore.getState().logAlert({
             type: 'radar_emergency',
-            title: 'BLE Emergency Alert Received',
-            description: ev.payload,
-            relatedId: ev.fromAddress,
-            location: null,
+            title: `BLE Emergency Alert from ${rxItem.senderId}`,
+            description: rxItem.message,
+            relatedId: rxItem.id,
+            location:
+              rxItem.latitude !== null && rxItem.longitude !== null
+                ? { latitude: rxItem.latitude, longitude: rxItem.longitude }
+                : null,
             deliveryStatus: 'confirmed',
             dedupeKey: `ble_rx_${ev.fromAddress}_${Math.floor(ev.receivedAt / 5000)}`,
             language: 'en',
           });
         });
+        void SurakshakNative.addListener('onBleScanTimeout', () => {
+          if (get().scanState === 'scanning') {
+            window.setTimeout(() => {
+              if (get().scanState === 'scanning') {
+                void SurakshakNative.startBleRadarScan().catch(() => undefined);
+              }
+            }, 800);
+          }
+        });
+      }
+      const postPermBt = await SurakshakNative.getBluetoothStatus();
+      if (!postPermBt.supported) {
+        set({
+          bluetoothStatus: 'unsupported',
+          scanState: 'idle',
+          lastError: 'Bluetooth Low Energy is not supported on this device.',
+        });
+        return;
+      }
+      if (!postPermBt.enabled) {
+        set({
+          bluetoothStatus: 'disabled',
+          scanState: 'idle',
+          lastError: 'Bluetooth is turned off. Enable Bluetooth on both phones to discover nearby Surakshak peers.',
+        });
+        return;
       }
       const scanRes = await SurakshakNative.startBleRadarScan();
-      void SurakshakNative.startBleAdvertising({ participantId: get().anonymousId }).catch(
-        () => undefined,
+      const advRes = await SurakshakNative.startBleAdvertising({ participantId: get().anonymousId }).catch(
+        () => ({ advertising: false, status: 'error', error: 'advertise_failed' }),
       );
       set({
         bluetoothStatus: scanRes.started
@@ -180,8 +251,8 @@ export const useRadarStore = create<RadarState>((set, get) => ({
           : (scanRes.status as MeshTransportStatus) || 'disabled',
         wifiAwareStatus: 'unsupported',
         internetConnected: isInternetOnline(),
-        scanState: 'scanning',
-        lastError: scanRes.error ?? null,
+        scanState: scanRes.started ? 'scanning' : 'idle',
+        lastError: scanRes.error ?? (!advRes.advertising && advRes.error ? `BLE advertising: ${advRes.error}` : null),
       });
       return;
     }
@@ -285,6 +356,76 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         activeAlert: nextActive,
         alertHistory: nextHistory,
       };
+    });
+  },
+
+  sendDirectPeerAlert: async ({
+    participantId,
+    language,
+    latitude,
+    longitude,
+    accuracy = null,
+  }): Promise<void> => {
+    const now = Date.now();
+    const state = get();
+    const alertId = `alert_${now}_${state.anonymousId}`;
+    const emergencyMsg = 'I am here. I need emergency help. Please contact me and help.';
+    const payload = JSON.stringify({
+      type: 'SURAKSHAK_BLE_SOS',
+      alertId,
+      incidentId: alertId,
+      senderId: state.anonymousId,
+      message: emergencyMsg,
+      latitude,
+      longitude,
+      accuracy,
+      timestamp: now,
+    });
+
+    set({
+      bleDeliveryNote: `Sending emergency message + location to ${participantId}...`,
+    });
+
+    if (isAndroidNativeApp()) {
+      const addr = blePeerAddresses.get(participantId);
+      if (!addr) {
+        set({
+          bleDeliveryNote: `Peer ${participantId} BLE address unavailable. Rescan Radar and try again.`,
+        });
+        return;
+      }
+      try {
+        const res = await SurakshakNative.sendBleRadarPacket({ address: addr, payload });
+        if (res.sent) {
+          get().receivePeerAck(alertId);
+          set({
+            bleDeliveryNote: `Delivered to ${participantId} device (${res.chunks ?? 1} packet(s), MTU ${res.mtu ?? 23}). Note: BLE write confirms device reception, not that a person read it.`,
+          });
+        } else {
+          set({
+            bleDeliveryNote: `Failed to send to ${participantId}: ${res.error ?? res.status}`,
+          });
+        }
+      } catch (err) {
+        set({
+          bleDeliveryNote: `Failed to send to ${participantId}: ${err instanceof Error ? err.message : 'BLE error'}`,
+        });
+      }
+    } else {
+      set({
+        bleDeliveryNote: `Browser mode: native Android BLE GATT required to transmit to ${participantId}.`,
+      });
+    }
+
+    useAlertHistoryStore.getState().logAlert({
+      type: 'radar_emergency',
+      title: `Direct BLE Alert to ${participantId}`,
+      description: emergencyMsg,
+      relatedId: alertId,
+      location: latitude !== null && longitude !== null ? { latitude, longitude } : null,
+      deliveryStatus: 'handoff_started',
+      dedupeKey: `radar_direct_${alertId}`,
+      language,
     });
   },
 

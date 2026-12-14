@@ -11,6 +11,8 @@ export interface NearbyParticipantsProps {
   onScanWebBluetooth: () => void;
   onRequestConnection: (participantId: string) => void;
   onRespondConnection: (participantId: string, accepted: boolean) => void;
+  onSendDirectAlert?: (participantId: string) => void;
+  bleDeliveryNote?: string | null;
 }
 
 export function NearbyParticipants({
@@ -21,6 +23,8 @@ export function NearbyParticipants({
   onScanWebBluetooth,
   onRequestConnection,
   onRespondConnection,
+  onSendDirectAlert,
+  bleDeliveryNote,
 }: NearbyParticipantsProps): React.JSX.Element | null {
   const { t } = useTranslation();
 
@@ -57,6 +61,12 @@ export function NearbyParticipants({
             <Bluetooth className="h-4 w-4" />
             Pair Women Safety BLE Peer
           </button>
+        )}
+
+        {bleDeliveryNote && (
+          <div className="mb-3 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3 py-2 text-xs text-ink dark:text-off-white">
+            {bleDeliveryNote}
+          </div>
         )}
 
         {participants.length === 0 ? (
@@ -126,20 +136,32 @@ export function NearbyParticipants({
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={peer.connectionStatus === 'connected'}
-                      onClick={() => onRequestConnection(peer.participantId)}
-                      className={`min-h-11 w-full rounded-xl px-3 py-2 text-xs font-bold cursor-pointer ${
-                        peer.connectionStatus === 'connected'
-                          ? 'border border-forest-green/40 bg-forest-green/10 text-forest-green'
-                          : 'bg-shakti-purple text-white'
-                      }`}
-                    >
-                      {peer.connectionStatus === 'connected'
-                        ? t('radar.consentTrusted')
-                        : t('radar.approvePeer')}
-                    </button>
+                    <div className="flex w-full gap-2">
+                      {peer.connectionStatus !== 'connected' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            peer.connectionStatus === 'requested'
+                              ? onRespondConnection(peer.participantId, true)
+                              : onRequestConnection(peer.participantId)
+                          }
+                          className="min-h-11 flex-1 rounded-xl bg-shakti-purple px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                        >
+                          {peer.connectionStatus === 'requested'
+                            ? t('radar.approvePeer')
+                            : 'Connect'}
+                        </button>
+                      )}
+                      {onSendDirectAlert && (
+                        <button
+                          type="button"
+                          onClick={() => onSendDirectAlert(peer.participantId)}
+                          className="min-h-11 flex-1 rounded-xl bg-error-red px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                        >
+                          Send Msg + Location
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

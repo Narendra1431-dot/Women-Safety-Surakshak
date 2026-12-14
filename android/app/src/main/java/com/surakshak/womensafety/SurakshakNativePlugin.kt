@@ -1739,6 +1739,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(serviceUuid))
+                .build()
+            val scanResponse = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
                 .addServiceData(ParcelUuid(serviceUuid), rawPid)
                 .build()
             val advCb = object : AdvertiseCallback() {
@@ -1752,7 +1755,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             }
             bleAdvertiser = advertiser
             bleAdvertiseCallback = advCb
-            advertiser.startAdvertising(settings, data, advCb)
+            advertiser.startAdvertising(settings, data, scanResponse, advCb)
         } catch (e: SecurityException) {
             call.resolve(JSObject().put("advertising", false).put("status", "permission_denied").put("error", e.message))
         } catch (e: Exception) {
