@@ -50,6 +50,9 @@ export const useUserStore = create<UserStore>((set, get) => ({
       id: `contact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       isPredefined: false,
       isPrimary: shouldBePrimary,
+      smsEnabled: contact.smsEnabled ?? true,
+      callEnabled: contact.callEnabled ?? true,
+      verified: contact.verified ?? true,
       order: baseList.length + 7,
     };
     const updated = [...baseList, next];

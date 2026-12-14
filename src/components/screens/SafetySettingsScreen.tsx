@@ -325,6 +325,64 @@ export function SafetySettingsScreen({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
+                <p className="text-xs font-bold text-ink dark:text-off-white">Automatic Direct SOS SMS (Android)</p>
+                <p className="text-[11px] text-stone">Uses SEND_SMS when granted; falls back to SMS composer otherwise</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoDirectSmsEnabled}
+                onChange={(e) => settings.updateSettings({ autoDirectSmsEnabled: e.target.checked })}
+                className="h-5 w-5 accent-shakti-purple"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <p className="text-xs font-bold text-ink dark:text-off-white">Automatic Primary Contact Call</p>
+                <p className="text-[11px] text-stone">Uses CALL_PHONE when granted; falls back to ACTION_DIAL otherwise</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoPrimaryCallEnabled}
+                onChange={(e) => settings.updateSettings({ autoPrimaryCallEnabled: e.target.checked })}
+                className="h-5 w-5 accent-shakti-purple"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <p className="text-xs font-bold text-ink dark:text-off-white">Fallback Call on Primary Failure</p>
+                <p className="text-[11px] text-stone">Only calls secondary contact after verified failure</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.fallbackCallEnabled}
+                onChange={(e) => settings.updateSettings({ fallbackCallEnabled: e.target.checked })}
+                className="h-5 w-5 accent-shakti-purple"
+              />
+            </label>
+
+            {isAndroidNativeApp() && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void SurakshakNative.requestSmsPermission()}
+                  className="rounded-xl border border-stone/20 px-3 py-1.5 text-[11px] font-bold text-shakti-purple cursor-pointer"
+                >
+                  Grant SEND_SMS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void SurakshakNative.requestCallPermission()}
+                  className="rounded-xl border border-stone/20 px-3 py-1.5 text-[11px] font-bold text-shakti-purple cursor-pointer"
+                >
+                  Grant CALL_PHONE
+                </button>
+              </div>
+            )}
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
                 <p className="text-xs font-bold text-ink dark:text-off-white">Shake Phone to Trigger SOS</p>
                 <p className="text-[11px] text-stone">Detects vigorous shake gestures</p>
               </div>

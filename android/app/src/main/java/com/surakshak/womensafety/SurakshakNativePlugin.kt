@@ -1,6 +1,11 @@
 package com.surakshak.womensafety
 
 import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.telephony.SmsManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -72,6 +77,14 @@ import java.util.Locale
         Permission(
             alias = "microphone",
             strings = [Manifest.permission.RECORD_AUDIO]
+        ),
+        Permission(
+            alias = "sms",
+            strings = [Manifest.permission.SEND_SMS]
+        ),
+        Permission(
+            alias = "call",
+            strings = [Manifest.permission.CALL_PHONE]
         )
     ]
 )
@@ -98,6 +111,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var bleScanner: BluetoothLeScanner? = null
     private var bleScanCallback: ScanCallback? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
+    private val dispatchedSmsKeys = mutableSetOf<String>()
+    private val dispatchedCallIncidents = mutableSetOf<String>()
+    private var smsStatusReceiver: BroadcastReceiver? = null
 
     override fun load() {
         super.load()
@@ -118,6 +134,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         stopLocationWatchInternal()
         motionDetector?.stop()
         releaseAudioInternal()
+        smsStatusReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        smsStatusReceiver = null
         super.handleOnDestroy()
     }
 
@@ -125,6 +145,227 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     fun moveTaskToBack(call: PluginCall) {
         activity?.moveTaskToBack(true)
         call.resolve(JSObject().put("moved", true))
+    }
+
+    @PluginMethod
+    fun getTelephonyPermissionStatus(call: PluginCall) {
+        val hasTelephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        val sendSmsGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        val callPhoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        call.resolve(
+            JSObject()
+                .put("telephonySupported", hasTelephony)
+                .put("sendSmsGranted", sendSmsGranted)
+                .put("callPhoneGranted", callPhoneGranted)
+        )
+    }
+
+    @PluginMethod
+    fun requestSmsPermission(call: PluginCall) {
+        if (getPermissionState("sms") == PermissionState.GRANTED) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("sms", call, "smsPermCallback")
+    }
+
+    @PermissionCallback
+    private fun smsPermCallback(call: PluginCall) {
+        call.resolve(JSObject().put("granted", getPermissionState("sms") == PermissionState.GRANTED))
+    }
+
+    @PluginMethod
+    fun requestCallPermission(call: PluginCall) {
+        if (getPermissionState("call") == PermissionState.GRANTED) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("call", call, "callPermCallback")
+    }
+
+    @PermissionCallback
+    private fun callPermCallback(call: PluginCall) {
+        call.resolve(JSObject().put("granted", getPermissionState("call") == PermissionState.GRANTED))
+    }
+
+    private fun ensureSmsReceiverRegistered() {
+        if (smsStatusReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                val incidentId = intent.getStringExtra("incidentId") ?: ""
+                val phone = intent.getStringExtra("phone") ?: ""
+                if (action == "SURAKSHAK_SMS_SENT") {
+                    val status = if (resultCode == Activity.RESULT_OK) "SENT" else "FAILED"
+                    notifyListeners(
+                        "onSmsDeliveryStatus",
+                        JSObject()
+                            .put("incidentId", incidentId)
+                            .put("phone", phone)
+                            .put("status", status)
+                            .put("resultCode", resultCode)
+                    )
+                } else if (action == "SURAKSHAK_SMS_DELIVERED") {
+                    val status = if (resultCode == Activity.RESULT_OK) "DELIVERY_CONFIRMED" else "FAILED"
+                    notifyListeners(
+                        "onSmsDeliveryStatus",
+                        JSObject()
+                            .put("incidentId", incidentId)
+                            .put("phone", phone)
+                            .put("status", status)
+                            .put("resultCode", resultCode)
+                    )
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction("SURAKSHAK_SMS_SENT")
+            addAction("SURAKSHAK_SMS_DELIVERED")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(receiver, filter)
+        }
+        smsStatusReceiver = receiver
+    }
+
+    @PluginMethod
+    fun sendDirectSms(call: PluginCall) {
+        val incidentId = call.getString("incidentId") ?: "sos_${System.currentTimeMillis()}"
+        val message = call.getString("message") ?: ""
+        val recipientsArr = call.getArray("recipients") ?: JSArray()
+        val phones = mutableListOf<String>()
+        for (i in 0 until recipientsArr.length()) {
+            val p = recipientsArr.optString(i, "").trim()
+            if (p.isNotEmpty()) phones.add(p)
+        }
+        if (phones.isEmpty() || message.isBlank()) {
+            call.resolve(JSObject().put("status", "FAILED").put("error", "missing_recipients_or_message"))
+            return
+        }
+        val hasTelephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        if (!hasTelephony) {
+            call.resolve(JSObject().put("status", "FAILED").put("error", "telephony_unsupported"))
+            return
+        }
+        val hasSmsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        if (!hasSmsPerm) {
+            call.resolve(JSObject().put("status", "PERMISSION_REQUIRED").put("error", "send_sms_permission_denied"))
+            return
+        }
+
+        ensureSmsReceiverRegistered()
+        val smsManager: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(SmsManager::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            SmsManager.getDefault()
+        }
+
+        val sentList = JSArray()
+        val skippedList = JSArray()
+        val failedList = JSArray()
+
+        for ((idx, phone) in phones.withIndex()) {
+            val dedupeKey = "$incidentId::$phone"
+            if (dispatchedSmsKeys.contains(dedupeKey)) {
+                skippedList.put(phone)
+                continue
+            }
+            try {
+                val parts = smsManager.divideMessage(message)
+                val reqCodeBase = (incidentId.hashCode() and 0xFFFF) + idx * 2
+                val sentIntent = PendingIntent.getBroadcast(
+                    context,
+                    reqCodeBase,
+                    Intent("SURAKSHAK_SMS_SENT").setPackage(context.packageName)
+                        .putExtra("incidentId", incidentId)
+                        .putExtra("phone", phone),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val deliveredIntent = PendingIntent.getBroadcast(
+                    context,
+                    reqCodeBase + 1,
+                    Intent("SURAKSHAK_SMS_DELIVERED").setPackage(context.packageName)
+                        .putExtra("incidentId", incidentId)
+                        .putExtra("phone", phone),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (parts.size > 1) {
+                    val sentIntents = ArrayList<PendingIntent>(parts.size).apply {
+                        for (pIdx in parts.indices) add(sentIntent)
+                    }
+                    val deliveredIntents = ArrayList<PendingIntent>(parts.size).apply {
+                        for (pIdx in parts.indices) add(deliveredIntent)
+                    }
+                    smsManager.sendMultipartTextMessage(phone, null, parts, sentIntents, deliveredIntents)
+                } else {
+                    smsManager.sendTextMessage(phone, null, message, sentIntent, deliveredIntent)
+                }
+                dispatchedSmsKeys.add(dedupeKey)
+                sentList.put(phone)
+            } catch (_: Exception) {
+                failedList.put(phone)
+            }
+        }
+
+        val status = when {
+            sentList.length() > 0 -> "SENDING"
+            skippedList.length() > 0 -> "SENT"
+            else -> "FAILED"
+        }
+        call.resolve(
+            JSObject()
+                .put("status", status)
+                .put("sentRecipients", sentList)
+                .put("deduplicatedRecipients", skippedList)
+                .put("failedRecipients", failedList)
+        )
+    }
+
+    @PluginMethod
+    fun placeDirectCall(call: PluginCall) {
+        val phone = call.getString("phone")?.trim() ?: ""
+        val incidentId = call.getString("incidentId") ?: ""
+        if (phone.isEmpty()) {
+            call.resolve(JSObject().put("opened", false).put("status", "FAILED").put("error", "Phone number is empty."))
+            return
+        }
+        if (incidentId.isNotEmpty() && dispatchedCallIncidents.contains(incidentId)) {
+            call.resolve(JSObject().put("opened", false).put("status", "DEDUPLICATED").put("target", phone))
+            return
+        }
+
+        val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:$phone")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) == null) {
+            call.resolve(JSObject().put("opened", false).put("status", "FAILED").put("error", "No phone app available."))
+            return
+        }
+        try {
+            context.startActivity(intent)
+            if (incidentId.isNotEmpty()) {
+                dispatchedCallIncidents.add(incidentId)
+            }
+            call.resolve(
+                JSObject()
+                    .put("opened", true)
+                    .put("status", if (hasCallPerm) "CALL_INITIATED" else "DIALER_OPENED")
+                    .put("target", phone)
+            )
+        } catch (e: Exception) {
+            call.resolve(
+                JSObject()
+                    .put("opened", false)
+                    .put("status", if (hasCallPerm) "FAILED" else "PERMISSION_REQUIRED")
+                    .put("error", e.message ?: "Unable to initiate call.")
+            )
+        }
     }
 
     @PluginMethod

@@ -19,6 +19,11 @@ export interface ExtendedSafetySettings {
   emergencyNumberVerifiedByUser: boolean;
   sosActivationGesture: SOSActivationGesture;
   sosLocationSharingEnabled: boolean;
+  autoDirectSmsEnabled: boolean;
+  autoPrimaryCallEnabled: boolean;
+  fallbackCallEnabled: boolean;
+  fallbackContactId: string | null;
+  callRetryPolicy: 'none' | 'single_retry';
   // Safe Journey
   safeJourneyEnabled: boolean;
   defaultJourneyDurationMinutes: number;
@@ -60,6 +65,11 @@ export const DEFAULT_EXTENDED_SAFETY_SETTINGS: ExtendedSafetySettings = {
   emergencyNumberVerifiedByUser: false,
   sosActivationGesture: 'triple_tap',
   sosLocationSharingEnabled: true,
+  autoDirectSmsEnabled: true,
+  autoPrimaryCallEnabled: true,
+  fallbackCallEnabled: false,
+  fallbackContactId: null,
+  callRetryPolicy: 'none',
   safeJourneyEnabled: true,
   defaultJourneyDurationMinutes: 60,
   stationaryAlertMinutes: 5,
@@ -127,6 +137,15 @@ export function migrateSafetySettings(raw: unknown): ExtendedSafetySettings {
       typeof parsed.sosLocationSharingEnabled === 'boolean'
         ? parsed.sosLocationSharingEnabled
         : true,
+    autoDirectSmsEnabled:
+      typeof parsed.autoDirectSmsEnabled === 'boolean' ? parsed.autoDirectSmsEnabled : true,
+    autoPrimaryCallEnabled:
+      typeof parsed.autoPrimaryCallEnabled === 'boolean' ? parsed.autoPrimaryCallEnabled : true,
+    fallbackCallEnabled:
+      typeof parsed.fallbackCallEnabled === 'boolean' ? parsed.fallbackCallEnabled : false,
+    fallbackContactId:
+      typeof parsed.fallbackContactId === 'string' ? parsed.fallbackContactId : null,
+    callRetryPolicy: parsed.callRetryPolicy === 'single_retry' ? 'single_retry' : 'none',
     safeJourneyEnabled:
       typeof parsed.safeJourneyEnabled === 'boolean' ? parsed.safeJourneyEnabled : true,
     defaultJourneyDurationMinutes: duration,

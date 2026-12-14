@@ -22,6 +22,30 @@ export interface NativeMotionPayload {
 
 export interface SurakshakNativePluginInterface {
   moveTaskToBack(): Promise<{ moved: boolean }>;
+  getTelephonyPermissionStatus(): Promise<{
+    telephonySupported: boolean;
+    sendSmsGranted: boolean;
+    callPhoneGranted: boolean;
+  }>;
+  requestSmsPermission(): Promise<{ granted: boolean }>;
+  requestCallPermission(): Promise<{ granted: boolean }>;
+  sendDirectSms(options: {
+    incidentId: string;
+    recipients: string[];
+    message: string;
+  }): Promise<{
+    status: 'SENDING' | 'SENT' | 'FAILED' | 'PERMISSION_REQUIRED';
+    sentRecipients?: string[];
+    deduplicatedRecipients?: string[];
+    failedRecipients?: string[];
+    error?: string;
+  }>;
+  placeDirectCall(options: { phone: string; incidentId: string }): Promise<{
+    opened: boolean;
+    status: 'CALL_INITIATED' | 'DIALER_OPENED' | 'DEDUPLICATED' | 'FAILED' | 'PERMISSION_REQUIRED';
+    target?: string;
+    error?: string;
+  }>;
   openDialer(options: { phone: string }): Promise<{
     opened: boolean;
     status: 'dialer_opened' | 'dialer_unavailable' | 'invalid_number';
@@ -185,6 +209,15 @@ export interface SurakshakNativePluginInterface {
   addListener(
     eventName: 'onBleScanError',
     listenerFunc: (data: { code: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onSmsDeliveryStatus',
+    listenerFunc: (data: {
+      incidentId: string;
+      phone: string;
+      status: 'SENT' | 'DELIVERY_CONFIRMED' | 'FAILED';
+      resultCode?: number;
+    }) => void,
   ): Promise<PluginListenerHandle>;
 }
 

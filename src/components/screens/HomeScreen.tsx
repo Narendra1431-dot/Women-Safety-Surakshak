@@ -329,14 +329,14 @@ export function HomeScreen({
                 <p className="text-sm font-bold text-ink dark:text-off-white">
                   {t('home.sosResultTitle')}
                 </p>
-                {lastOutcome.smsStatus && (
+                {(lastOutcome.smsState || lastOutcome.smsStatus) && (
                   <span className="rounded-md bg-primary-red/15 px-2 py-0.5 text-[10px] font-bold uppercase text-primary-red">
-                    SMS: {lastOutcome.smsStatus.replace('_', ' ')}
+                    SMS: {(lastOutcome.smsState ?? lastOutcome.smsStatus ?? '').replace(/_/g, ' ')}
                   </span>
                 )}
-                {lastOutcome.dialerStatus && (
+                {(lastOutcome.callState || lastOutcome.dialerStatus) && (
                   <span className="rounded-md bg-shakti-purple/15 px-2 py-0.5 text-[10px] font-bold uppercase text-shakti-purple">
-                    Call: {lastOutcome.dialerStatus.replace('_', ' ')}
+                    Call: {(lastOutcome.callState ?? lastOutcome.dialerStatus ?? '').replace(/_/g, ' ')}
                   </span>
                 )}
               </div>
@@ -345,7 +345,9 @@ export function HomeScreen({
                   ? t('home.sosResultNoContacts')
                   : lastOutcome.error === 'duplicate_blocked'
                     ? 'Duplicate SOS trigger prevented during cooldown.'
-                    : 'Browser/Android SMS handoff opens a message draft in your messaging app. It does not auto-send or confirm carrier delivery.'}
+                    : lastOutcome.smsMode === 'direct_sms'
+                      ? 'Direct Android SMS dispatched via SmsManager. Delivery status updates below when carrier confirms.'
+                      : 'Browser/Android SMS handoff opens a message draft in your messaging app. It does not auto-send or confirm carrier delivery.'}
               </p>
               {lastOutcome.dialerWarning && (
                 <p className="mt-1 rounded-lg bg-saffron/15 px-2.5 py-1.5 text-[11px] font-medium text-saffron">

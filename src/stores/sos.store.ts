@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { APP_CONFIG } from '@/constants/config';
 import { STORAGE_KEYS } from '@/constants/storage';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   cancelSOSMachine,
   canExecuteDialerHandoff,
@@ -18,14 +19,49 @@ import type {
 } from '@/types/emergency.types';
 import { type DialerHandoffResult, initiateDialerHandoff } from '@/utils/phone.utils';
 
+export type SmsWorkflowState =
+  | 'IDLE'
+  | 'PENDING'
+  | 'SENDING'
+  | 'SENT'
+  | 'DELIVERY_CONFIRMED'
+  | 'FAILED'
+  | 'PERMISSION_REQUIRED'
+  | 'USER_ACTION_REQUIRED';
+
+export type CallWorkflowState =
+  | 'IDLE'
+  | 'PENDING'
+  | 'INITIATING'
+  | 'DIALER_OPENED'
+  | 'CALL_INITIATED'
+  | 'CALL_ACTIVE'
+  | 'CALL_ENDED'
+  | 'NO_ANSWER'
+  | 'BUSY'
+  | 'FAILED'
+  | 'PERMISSION_REQUIRED'
+  | 'USER_ACTION_REQUIRED';
+
+export interface SmsRecipientResult {
+  phone: string;
+  name: string;
+  status: SmsWorkflowState;
+  error?: string;
+}
+
 export interface SOSSendOutcome {
   sent: number;
   failed: number;
   incidentId?: string;
   dialerStatus?: DialerHandoffResult['status'] | 'confirmation_required';
+  callState?: CallWorkflowState;
   dialerTarget?: string;
   dialerWarning?: string;
   smsStatus?: SMSDeliveryStatus;
+  smsState?: SmsWorkflowState;
+  smsMode?: 'direct_sms' | 'composer_fallback' | 'none';
+  recipientResults?: SmsRecipientResult[];
   smsComposerUrl?: string;
   primaryContactName?: string;
   primaryContactPhone?: string;
@@ -77,6 +113,7 @@ interface SOSStore {
   cooldownUntil: number | null;
   sosEvents: SOSEventRecord[];
   machine: SOSMachineState;
+  dispatchedIncidentIds: string[];
   setActive: (active: boolean, method?: SOSTriggerMethod) => boolean;
   registerTriggerTap: (method?: SOSTriggerMethod) => {
     accepted: boolean;
@@ -85,6 +122,13 @@ interface SOSStore {
     reason: string;
   };
   executeDialerHandoffOnce: (phone: string) => Promise<DialerHandoffResult | null>;
+  executePrimaryCallOnce: (
+    phone: string,
+    incidentId: string,
+    allowDirectCall: boolean,
+  ) => Promise<{ callState: CallWorkflowState; dialerResult: DialerHandoffResult | null }>;
+  markIncidentDispatched: (incidentId: string) => boolean;
+  updateSmsRecipientStatus: (incidentId: string, phone: string, status: SmsWorkflowState) => void;
   setCountdown: (count: number) => void;
   resetTriggerCount: () => void;
   setSending: (sending: boolean) => void;
@@ -116,6 +160,7 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
   cooldownUntil: null,
   sosEvents: readSosEvents(),
   machine: createSOSMachineState(),
+  dispatchedIncidentIds: [],
 
   setActive: (active, method): boolean => {
     const now = Date.now();
@@ -207,6 +252,94 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
       machine: recordDialerHandoff(s.machine, result),
     }));
     return result;
+  },
+
+  executePrimaryCallOnce: async (phone, incidentId, allowDirectCall) => {
+    const state = get();
+    if (!canExecuteDialerHandoff(state.machine)) {
+      return { callState: 'DIALER_OPENED', dialerResult: null };
+    }
+
+    if (allowDirectCall && isAndroidNativeApp()) {
+      try {
+        const res = await SurakshakNative.placeDirectCall({ phone, incidentId });
+        const mappedStatus: DialerHandoffResult['status'] = res.opened
+          ? 'dialer_opened'
+          : res.status === 'FAILED'
+            ? 'dialer_unavailable'
+            : 'dialer_opened';
+        const dialerResult: DialerHandoffResult = {
+          opened: res.opened,
+          status: mappedStatus,
+          target: res.target ?? phone,
+          error: res.error,
+        };
+        set((s) => ({
+          machine: recordDialerHandoff(s.machine, dialerResult),
+        }));
+        const callState: CallWorkflowState =
+          res.status === 'CALL_INITIATED'
+            ? 'CALL_INITIATED'
+            : res.status === 'DIALER_OPENED'
+              ? 'DIALER_OPENED'
+              : res.status === 'PERMISSION_REQUIRED'
+                ? 'PERMISSION_REQUIRED'
+                : res.status === 'DEDUPLICATED'
+                  ? 'DIALER_OPENED'
+                  : 'FAILED';
+        return { callState, dialerResult };
+      } catch {
+        // fall through to standard dialer handoff
+      }
+    }
+
+    const result = await initiateDialerHandoff(phone);
+    set((s) => ({
+      machine: recordDialerHandoff(s.machine, result),
+    }));
+    const callState: CallWorkflowState = result.opened
+      ? 'DIALER_OPENED'
+      : result.status === 'invalid_number'
+        ? 'FAILED'
+        : 'USER_ACTION_REQUIRED';
+    return { callState, dialerResult: result };
+  },
+
+  markIncidentDispatched: (incidentId) => {
+    const state = get();
+    if (state.dispatchedIncidentIds.includes(incidentId)) {
+      return false;
+    }
+    set({
+      dispatchedIncidentIds: [...state.dispatchedIncidentIds.slice(-30), incidentId],
+    });
+    return true;
+  },
+
+  updateSmsRecipientStatus: (incidentId, phone, status) => {
+    set((s) => {
+      if (!s.lastOutcome || s.lastOutcome.incidentId !== incidentId) return s;
+      const results = (s.lastOutcome.recipientResults ?? []).map((r) =>
+        r.phone === phone ? { ...r, status } : r,
+      );
+      const anyConfirmed = results.some((r) => r.status === 'DELIVERY_CONFIRMED');
+      const allSent = results.length > 0 && results.every((r) => r.status === 'SENT' || r.status === 'DELIVERY_CONFIRMED');
+      const anyFailed = results.some((r) => r.status === 'FAILED');
+      const nextSmsState: SmsWorkflowState = anyConfirmed
+        ? 'DELIVERY_CONFIRMED'
+        : allSent
+          ? 'SENT'
+          : anyFailed
+            ? 'FAILED'
+            : s.lastOutcome.smsState ?? 'SENDING';
+      return {
+        lastOutcome: {
+          ...s.lastOutcome,
+          smsState: nextSmsState,
+          recipientResults: results,
+        },
+      };
+    });
   },
 
   setCountdown: (countdown): void => set({ countdown }),

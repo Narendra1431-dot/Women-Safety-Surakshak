@@ -52,7 +52,12 @@ import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useSafetySettingsStore } from '@/stores/safety-settings.store';
-import { useSOSStore } from '@/stores/sos.store';
+import {
+  type CallWorkflowState,
+  type SmsRecipientResult,
+  type SmsWorkflowState,
+  useSOSStore,
+} from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
 import type { Language, User as WomenSafetyUser } from '@/types/user.types';
 import { getLocationUrl } from '@/utils/location.utils';
@@ -83,6 +88,8 @@ export default function App(): React.JSX.Element {
   const registerTriggerTap = useSOSStore((s) => s.registerTriggerTap);
   const resetTriggerCount = useSOSStore((s) => s.resetTriggerCount);
   const executeDialerHandoffOnce = useSOSStore((s) => s.executeDialerHandoffOnce);
+  const executePrimaryCallOnce = useSOSStore((s) => s.executePrimaryCallOnce);
+  const markIncidentDispatched = useSOSStore((s) => s.markIncidentDispatched);
   const setSosCountdown = useSOSStore((s) => s.setCountdown);
   const setSosSending = useSOSStore((s) => s.setSending);
   const setLastOutcome = useSOSStore((s) => s.setLastOutcome);
@@ -611,14 +618,30 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+    let removeFn: (() => Promise<void>) | null = null;
+    void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
+      useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
+    }).then((h) => {
+      removeFn = () => h.remove();
+    });
+    return () => {
+      if (removeFn) void removeFn();
+    };
+  }, []);
+
   const dispatchSOS = useCallback(async () => {
     const sosState = useSOSStore.getState();
     if (sosState.isSending) return;
-    setSosSending(true);
     const incidentId = sosState.machine.incidentId ?? `SRK-SOS-${Date.now()}`;
+    if (!markIncidentDispatched(incidentId)) {
+      return;
+    }
+    setSosSending(true);
 
     voiceNotificationService.announceEvent('sos_activated', {
-      dedupeKey: `sos_activated_${sosState.machine.incidentId ?? Math.floor(Date.now() / 15_000)}`,
+      dedupeKey: `sos_activated_${incidentId}`,
       category: 'emergency',
       priority: 'critical',
     });
@@ -627,112 +650,168 @@ export default function App(): React.JSX.Element {
       ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
       : 'GPS location unavailable (enable Location permission)';
     const personal = contacts.filter((c) => !c.isPredefined);
-    const primaryContact = personal.find((c) => c.isPrimary) ?? personal[0];
+    const primaryContact =
+      personal.find((c) => c.isPrimary && c.callEnabled !== false) ??
+      personal.find((c) => c.callEnabled !== false) ??
+      personal[0];
     const safetySettings = useSafetySettingsStore.getState();
     const dialTarget =
       primaryContact?.phone ||
       safetySettings.configuredEmergencyNumber ||
       APP_CONFIG.CONFIGURED_SOS_CALL_NUMBER;
     const targetValidation = validateEmergencyDialTarget(dialTarget);
-    // Require explicit confirmation before launching ACTION_DIAL for non-standard configured numbers (e.g. 11-digit 90596612006) unless already verified by user in Safety Settings
     const requiresExplicitConfirm =
       targetValidation.formatCategory === 'non_standard_configured' &&
       !safetySettings.emergencyNumberVerifiedByUser;
-    const dialerResult = requiresExplicitConfirm
-      ? null
-      : await executeDialerHandoffOnce(dialTarget);
-    const dialerStatus = requiresExplicitConfirm
-      ? ('confirmation_required' as const)
-      : dialerResult?.status;
-    if (dialerResult?.opened) {
-      voiceNotificationService.announceEvent('sos_dialer_handoff', {
-        dedupeKey: `sos_dialer_${incidentId}`,
-        category: 'emergency',
-        priority: 'high',
-      });
-    } else if (personal.length === 0 && !requiresExplicitConfirm) {
-      voiceNotificationService.announceEvent('sos_failed', {
-        dedupeKey: `sos_failed_${incidentId}`,
-        category: 'emergency',
-        priority: 'critical',
-      });
-    }
-    const msg = buildSOSMessage(
+
+    const baseMsg = buildSOSMessage(
       womenSafetyUser?.name || 'SURAKSHAK User',
       locUrl,
       (i18n.language as Language) || 'en',
       customSosTemplate || null,
       null,
     );
+    const msg = `${baseMsg}\nIncident ID: ${incidentId}`;
 
     const triggerMethod = sosState.triggerMethod ?? 'button';
     let smsRecordId: string | undefined;
-    let smsStatus: 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
+    let smsStatus: 'sent' | 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
+    let smsState: SmsWorkflowState = 'PENDING';
+    let smsMode: 'direct_sms' | 'composer_fallback' | 'none' = 'none';
     let smsComposerUrl: string | undefined;
+    let recipientResults: SmsRecipientResult[] = [];
 
+    const smsEligibleContacts = personal.filter((c) => c.smsEnabled !== false);
     const configuredSmsEligible =
-      personal.length === 0 &&
+      smsEligibleContacts.length === 0 &&
       targetValidation.valid &&
       !isEmergencyShortcode(dialTarget) &&
       !requiresExplicitConfirm;
 
-    if (personal.length === 0 && !configuredSmsEligible) {
+    const smsTargets =
+      smsEligibleContacts.length > 0
+        ? smsEligibleContacts.map((c) => ({ name: c.name, phone: c.phone }))
+        : configuredSmsEligible
+          ? [{ name: 'Configured Emergency', phone: dialTarget }]
+          : [];
+
+    // 1. Independent Automatic SMS Workflow
+    if (smsTargets.length === 0) {
       const rec = logSmsAlert('sos', [], [], locUrl, msg, {
         status: 'failed',
         failureReason: requiresExplicitConfirm
           ? 'Configured emergency number requires verification before SMS/dialer handoff'
-          : 'No personal SMS contacts configured',
+          : 'No eligible SMS contacts configured',
       });
       smsRecordId = rec.id;
       smsStatus = 'failed';
-      setLastOutcome({
-        sent: 0,
-        failed: 0,
-        incidentId,
-        dialerStatus,
-        dialerTarget: dialerResult?.target || dialTarget,
-        dialerWarning: targetValidation.warning,
-        smsStatus: 'failed',
-        smsRecordId: rec.id,
-        error: 'no_contacts',
-        message: msg,
-      });
+      smsState = requiresExplicitConfirm ? 'USER_ACTION_REQUIRED' : 'FAILED';
     } else {
-      const names =
-        personal.length > 0
-          ? personal.map((c) => `${c.name} (${c.phone})`)
-          : [`Configured Emergency (${dialTarget})`];
-      const phones = personal.length > 0 ? personal.map((c) => c.phone) : [dialTarget];
-      const handoff = openSmsComposer(phones, msg);
-      smsComposerUrl = handoff.url || buildSmsComposerUrl(phones, msg);
-      smsStatus = handoff.opened ? 'handoff_opened' : 'draft_requested';
+      const names = smsTargets.map((c) => `${c.name} (${c.phone})`);
+      const phones = smsTargets.map((c) => c.phone);
+      let directSmsAttempted = false;
+
+      if (safetySettings.autoDirectSmsEnabled && isAndroidNativeApp()) {
+        try {
+          const directRes = await SurakshakNative.sendDirectSms({
+            incidentId,
+            recipients: phones,
+            message: msg,
+          });
+          if (directRes.status === 'SENDING' || directRes.status === 'SENT') {
+            directSmsAttempted = true;
+            smsMode = 'direct_sms';
+            smsState = directRes.status;
+            smsStatus = 'sent';
+            recipientResults = smsTargets.map((t) => ({
+              phone: t.phone,
+              name: t.name,
+              status: directRes.failedRecipients?.includes(t.phone) ? 'FAILED' : directRes.status,
+            }));
+          }
+        } catch {
+          // Fall through to authorized composer fallback
+        }
+      }
+
+      if (!directSmsAttempted) {
+        const handoff = openSmsComposer(phones, msg);
+        smsComposerUrl = handoff.url || buildSmsComposerUrl(phones, msg);
+        smsMode = 'composer_fallback';
+        smsStatus = handoff.opened ? 'handoff_opened' : 'draft_requested';
+        smsState = 'USER_ACTION_REQUIRED';
+        recipientResults = smsTargets.map((t) => ({
+          phone: t.phone,
+          name: t.name,
+          status: 'USER_ACTION_REQUIRED',
+        }));
+      }
 
       const rec = logSmsAlert('sos', names, [], locUrl, msg, {
         status: smsStatus,
         recipientPhones: phones,
       });
       smsRecordId = rec.id;
-      setLastOutcome({
-        sent: phones.length,
-        failed: 0,
-        incidentId,
-        dialerStatus,
-        dialerTarget: dialerResult?.target || dialTarget,
-        dialerWarning: targetValidation.warning,
-        smsStatus,
-        smsComposerUrl,
-        primaryContactName: primaryContact?.name ?? 'Emergency Contact',
-        primaryContactPhone: primaryContact?.phone ?? dialTarget,
-        smsRecordId: rec.id,
-        error: null,
-        message: msg,
+    }
+
+    // 2. Independent Primary Contact Call Workflow
+    let callState: CallWorkflowState = 'PENDING';
+    let dialerResult: Awaited<ReturnType<typeof executeDialerHandoffOnce>> = null;
+    let dialerStatus: 'dialer_opened' | 'dialer_unavailable' | 'invalid_number' | 'confirmation_required' | undefined;
+
+    if (requiresExplicitConfirm) {
+      callState = 'USER_ACTION_REQUIRED';
+      dialerStatus = 'confirmation_required';
+    } else if (!safetySettings.autoPrimaryCallEnabled) {
+      callState = 'USER_ACTION_REQUIRED';
+      dialerResult = await executeDialerHandoffOnce(dialTarget);
+      dialerStatus = dialerResult?.status;
+      if (dialerResult?.opened) callState = 'DIALER_OPENED';
+    } else {
+      const callOutcome = await executePrimaryCallOnce(dialTarget, incidentId, true);
+      callState = callOutcome.callState as typeof callState;
+      dialerResult = callOutcome.dialerResult;
+      dialerStatus = dialerResult?.status;
+    }
+
+    if (dialerResult?.opened) {
+      voiceNotificationService.announceEvent('sos_dialer_handoff', {
+        dedupeKey: `sos_dialer_${incidentId}`,
+        category: 'emergency',
+        priority: 'high',
+      });
+    } else if (smsTargets.length === 0 && !requiresExplicitConfirm) {
+      voiceNotificationService.announceEvent('sos_failed', {
+        dedupeKey: `sos_failed_${incidentId}`,
+        category: 'emergency',
+        priority: 'critical',
       });
     }
+
+    setLastOutcome({
+      sent: smsTargets.length,
+      failed: smsTargets.length === 0 ? 1 : 0,
+      incidentId,
+      dialerStatus,
+      callState,
+      dialerTarget: dialerResult?.target || dialTarget,
+      dialerWarning: targetValidation.warning,
+      smsStatus,
+      smsState,
+      smsMode,
+      recipientResults,
+      smsComposerUrl,
+      primaryContactName: primaryContact?.name ?? 'Emergency Contact',
+      primaryContactPhone: primaryContact?.phone ?? dialTarget,
+      smsRecordId,
+      error: smsTargets.length === 0 ? 'no_contacts' : null,
+      message: msg,
+    });
 
     const sosEvent = addSosEvent({
       triggerMethod,
       status:
-        personal.length === 0 && !configuredSmsEligible && !dialerResult?.opened
+        smsTargets.length === 0 && !dialerResult?.opened
           ? 'failed'
           : 'dispatched',
       locationUrl: locUrl,
@@ -800,9 +879,11 @@ export default function App(): React.JSX.Element {
     currentLocation,
     customSosTemplate,
     executeDialerHandoffOnce,
+    executePrimaryCallOnce,
     gpsStatus,
     i18n.language,
     logSmsAlert,
+    markIncidentDispatched,
     resetSos,
     setLastOutcome,
     setSosSending,
