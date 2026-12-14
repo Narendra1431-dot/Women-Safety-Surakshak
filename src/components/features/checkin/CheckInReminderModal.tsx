@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, ShieldAlert, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useSafetyStore } from '@/stores/safety.store';
 import { formatSecondsAsClock } from '@/utils/date.utils';
 
@@ -14,6 +15,7 @@ export function CheckInReminderModal({
   onHelp,
   onCancel,
 }: CheckInReminderModalProps): React.JSX.Element | null {
+  const { t } = useTranslation();
   const checkInState = useSafetyStore((s) => s.checkInState);
   const activeReminderId = useSafetyStore((s) => s.activeReminderId);
   const checkInReminders = useSafetyStore((s) => s.checkInReminders);
@@ -62,7 +64,7 @@ export function CheckInReminderModal({
           id="checkin-reminder-title"
           className="text-center text-xl font-extrabold text-ink dark:text-off-white"
         >
-          Safe Check-In Reminder
+          {t('ui.safeCheckinReminder')}
         </h2>
         <p className="mt-1.5 text-center text-xs font-medium text-stone dark:text-dark-text-secondary">
           {reasonLabel}
@@ -70,7 +72,7 @@ export function CheckInReminderModal({
 
         <div className="mt-4 rounded-2xl bg-off-white p-3 text-center dark:bg-near-black">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
-            Next reminder in
+            {t('ui.nextReminderIn')}
           </p>
           <p className="mt-0.5 font-mono text-2xl font-black text-ink tabular-nums dark:text-off-white">
             {formatSecondsAsClock(secondsToRepeat)}

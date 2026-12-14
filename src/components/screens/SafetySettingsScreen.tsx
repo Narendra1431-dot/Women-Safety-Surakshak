@@ -63,7 +63,7 @@ export function SafetySettingsScreen({
   onNavigate,
   onOpenDisguise,
 }: SafetySettingsScreenProps): React.JSX.Element {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const profile = useAuthStore((s) => s.womenSafetyUser);
   const contacts = useUserStore((s) => s.emergencyContacts).filter((c) => !c.isPredefined);
   const setPrimaryContact = useUserStore((s) => s.setPrimaryContact);
@@ -212,7 +212,7 @@ export function SafetySettingsScreen({
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div>
-            <h1 className="text-xl font-extrabold text-ink dark:text-off-white">Safety Settings</h1>
+            <h1 className="text-xl font-extrabold text-ink dark:text-off-white">{t('ui.safetySettings')}</h1>
             <p className="text-xs text-stone dark:text-dark-text-secondary">
               Centralized control for SOS, Voice, Recording, Journey &amp; Privacy
             </p>
@@ -229,8 +229,8 @@ export function SafetySettingsScreen({
         >
           <Activity className="h-5 w-5 text-shakti-purple" />
           <div>
-            <p className="text-xs font-bold text-ink dark:text-off-white">Diagnostics</p>
-            <p className="text-[11px] text-stone dark:text-dark-text-secondary">GPS, Mic, TTS, Net</p>
+            <p className="text-xs font-bold text-ink dark:text-off-white">{t('common.diagnostics')}</p>
+            <p className="text-[11px] text-stone dark:text-dark-text-secondary">{t('ui.gpsMicTtsNet')}</p>
           </div>
         </button>
         <button
@@ -240,7 +240,7 @@ export function SafetySettingsScreen({
         >
           <Cloud className="h-5 w-5 text-shakti-purple" />
           <div>
-            <p className="text-xs font-bold text-ink dark:text-off-white">Cloud Sync</p>
+            <p className="text-xs font-bold text-ink dark:text-off-white">{t('common.cloudSync')}</p>
             <p className="text-[11px] text-stone dark:text-dark-text-secondary">Firebase &amp; Privacy</p>
           </div>
         </button>
@@ -281,7 +281,7 @@ export function SafetySettingsScreen({
                           onClick={() => setPrimaryContact(c.id)}
                           className="rounded-lg bg-shakti-purple/10 px-2.5 py-1 text-[11px] font-bold text-shakti-purple cursor-pointer"
                         >
-                          Set Primary
+                          {t('ui.setPrimary')}
                         </button>
                       )}
                     </div>
@@ -312,8 +312,8 @@ export function SafetySettingsScreen({
           <div className="space-y-4 border-t border-stone/10 p-4 dark:border-dark-border">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
-                <p className="text-xs font-bold text-ink dark:text-off-white">Enable SOS Feature</p>
-                <p className="text-[11px] text-stone">Allow SOS countdown and emergency handoff</p>
+                <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.enableSosFeature')}</p>
+                <p className="text-[11px] text-stone">{t('ui.enableSosDesc')}</p>
               </div>
               <input
                 type="checkbox"
@@ -325,7 +325,7 @@ export function SafetySettingsScreen({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
-                <p className="text-xs font-bold text-ink dark:text-off-white">Automatic Direct SOS SMS (Android)</p>
+                <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.autoDirectSms')}</p>
                 <p className="text-[11px] text-stone">Uses SEND_SMS when granted; falls back to SMS composer otherwise</p>
               </div>
               <input
@@ -338,7 +338,7 @@ export function SafetySettingsScreen({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
-                <p className="text-xs font-bold text-ink dark:text-off-white">Automatic Primary Contact Call</p>
+                <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.autoPrimaryCall')}</p>
                 <p className="text-[11px] text-stone">Uses CALL_PHONE when granted; falls back to ACTION_DIAL otherwise</p>
               </div>
               <input
@@ -351,8 +351,8 @@ export function SafetySettingsScreen({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
-                <p className="text-xs font-bold text-ink dark:text-off-white">Fallback Call on Primary Failure</p>
-                <p className="text-[11px] text-stone">Only calls secondary contact after verified failure</p>
+                <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.fallbackCall')}</p>
+                <p className="text-[11px] text-stone">{t('ui.fallbackCallDesc')}</p>
               </div>
               <input
                 type="checkbox"
@@ -383,8 +383,8 @@ export function SafetySettingsScreen({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
-                <p className="text-xs font-bold text-ink dark:text-off-white">Shake Phone to Trigger SOS</p>
-                <p className="text-[11px] text-stone">Detects vigorous shake gestures</p>
+                <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.shakeToSos')}</p>
+                <p className="text-[11px] text-stone">{t('ui.shakeToSosDesc')}</p>
               </div>
               <input
                 type="checkbox"
@@ -397,7 +397,7 @@ export function SafetySettingsScreen({
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <div>
                 <p className="text-xs font-bold text-ink dark:text-off-white">Low-Battery Auto Alert (&lt;20%)</p>
-                <p className="text-[11px] text-stone">Shares last location when battery is critical</p>
+                <p className="text-[11px] text-stone">{t('ui.lowBatteryAlertDesc')}</p>
               </div>
               <input
                 type="checkbox"
@@ -469,7 +469,7 @@ export function SafetySettingsScreen({
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs font-bold text-ink dark:text-off-white">Custom SOS SMS Template</p>
+              <p className="text-xs font-bold text-ink dark:text-off-white">{t('ui.customSosTemplate')}</p>
               <textarea
                 rows={2}
                 value={customSosTemplate}
@@ -496,7 +496,7 @@ export function SafetySettingsScreen({
         {openSections.journey && (
           <div className="space-y-3 border-t border-stone/10 p-4 dark:border-dark-border">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-xs font-bold text-ink dark:text-off-white">Enable Safe Journey</span>
+              <span className="text-xs font-bold text-ink dark:text-off-white">{t('ui.enableSafeJourney')}</span>
               <input
                 type="checkbox"
                 checked={settings.safeJourneyEnabled}
@@ -505,7 +505,7 @@ export function SafetySettingsScreen({
               />
             </label>
             <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-xs font-bold text-ink dark:text-off-white">Safe Journey Arrival SMS</span>
+              <span className="text-xs font-bold text-ink dark:text-off-white">{t('ui.safeJourneyArrivalSms')}</span>
               <input
                 type="checkbox"
                 checked={notifyArrivalSms}
@@ -593,9 +593,9 @@ export function SafetySettingsScreen({
                 }
                 className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
               >
-                <option value={15}>Every 15s</option>
-                <option value={30}>Every 30s</option>
-                <option value={60}>Every 60s</option>
+                <option value={15}>{t('ui.every15s')}</option>
+                <option value={30}>{t('ui.every30s')}</option>
+                <option value={60}>{t('ui.every60s')}</option>
               </select>
             </div>
             {isAndroidNativeApp() && (
@@ -665,7 +665,7 @@ export function SafetySettingsScreen({
                 onChange={(e) => voice.setLanguage(e.target.value as Language | 'auto')}
                 className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
               >
-                <option value="auto">Follow App Language</option>
+                <option value="auto">{t('ui.followAppLanguage')}</option>
                 {LANGUAGE_OPTIONS.map((l) => (
                   <option key={l.code} value={l.code}>
                     {l.native} ({l.englishName})
@@ -761,8 +761,8 @@ export function SafetySettingsScreen({
                 }
                 className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
               >
-                <option value="stop_on_leave">Stop on leaving screen</option>
-                <option value="continue">Continue playback</option>
+                <option value="stop_on_leave">{t('ui.stopOnLeavingScreen')}</option>
+                <option value="continue">{t('ui.continuePlayback')}</option>
               </select>
             </div>
             <label className="flex items-center justify-between gap-3 cursor-pointer">
@@ -834,9 +834,9 @@ export function SafetySettingsScreen({
                 }
                 className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
               >
-                <option value="mother">Mother</option>
-                <option value="sister">Sister</option>
-                <option value="friend">Friend</option>
+                <option value="mother">{t('ui.roleMother')}</option>
+                <option value="sister">{t('ui.roleSister')}</option>
+                <option value="friend">{t('ui.roleFriend')}</option>
               </select>
             </div>
           </div>

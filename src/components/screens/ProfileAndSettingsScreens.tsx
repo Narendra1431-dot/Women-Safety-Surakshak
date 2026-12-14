@@ -167,7 +167,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
               onClick={onOpenAuth}
               className="rounded-xl bg-shakti-purple px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
             >
-              Sign In
+              {t('common.signIn')}
             </button>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -177,7 +177,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
                   onClick={startEditing}
                   className="rounded-xl bg-shakti-purple px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
                 >
-                  Edit Profile
+                  {t('common.editProfile')}
                 </button>
               )}
               <button
@@ -186,7 +186,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
                 className="flex items-center gap-1 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-stone hover:text-error-red dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                Sign Out
+                {t('common.signOut')}
               </button>
             </div>
           )}
@@ -213,7 +213,7 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
                   onClick={() => fileInputRef.current?.click()}
                   className="rounded-lg border border-stone/20 px-3 py-1.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
                 >
-                  Choose Photo
+                  {t('common.choosePhoto')}
                 </button>
                 {(photoDataUrl ?? storedPhotoUrl) && (
                   <button
@@ -426,7 +426,7 @@ export function SettingsScreen({
   onBack: () => void;
   onOpenDisguise: () => void;
 }): React.JSX.Element {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const profile = useAuthStore((s) => s.womenSafetyUser);
   const shakeEnabled = useSafetyStore((s) => s.shakeEnabled);
   const lowBatteryEnabled = useSafetyStore((s) => s.lowBatteryEnabled);
@@ -478,7 +478,7 @@ export function SettingsScreen({
           <ArrowLeft className="h-5 w-5" />
         </button>
         <div>
-          <h1 className="text-xl font-extrabold text-ink dark:text-off-white">Settings</h1>
+          <h1 className="text-xl font-extrabold text-ink dark:text-off-white">{t('common.settings')}</h1>
           <p className="text-xs text-stone dark:text-dark-text-secondary">
             Triggers, Disguise PIN, and SOS SMS Template
           </p>
@@ -537,7 +537,7 @@ export function SettingsScreen({
           <div className="flex items-center gap-2">
             <Calculator className="h-5 w-5 text-shakti-purple" />
             <h2 className="text-sm font-bold text-ink dark:text-off-white">
-              Calculator Disguise Mode
+              {t('ui.calculatorDisguiseMode')}
             </h2>
           </div>
           <button
@@ -545,7 +545,7 @@ export function SettingsScreen({
             onClick={onOpenDisguise}
             className="rounded-lg bg-shakti-purple/10 px-3 py-1 text-xs font-bold text-shakti-purple cursor-pointer"
           >
-            Launch Now
+            {t('common.launchNow')}
           </button>
         </div>
         <p className="text-xs text-stone dark:text-dark-text-secondary">
@@ -564,7 +564,7 @@ export function SettingsScreen({
             type="submit"
             className="rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
           >
-            Save PIN
+            {t('common.savePin')}
           </button>
         </form>
         {pinSaved && (
@@ -579,7 +579,7 @@ export function SettingsScreen({
         <div className="flex items-center gap-2">
           <Bell className="h-4 w-4 text-primary-red" />
           <h2 className="text-sm font-bold text-ink dark:text-off-white">
-            Custom SOS Message Template
+            {t('ui.customSosTemplate')}
           </h2>
         </div>
         <textarea

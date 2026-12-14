@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { cloudSyncService } from '@/services/cloud/cloud-sync.service';
 import { firebaseService } from '@/services/cloud/firebase.service';
 import { useCloudSyncStore, type CloudPrivacyConsent } from '@/stores/cloud-sync.store';
@@ -21,6 +22,7 @@ interface CloudSyncScreenProps {
 }
 
 export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Element {
+  const { t } = useTranslation();
   const firebaseConfigured = useCloudSyncStore((s) => s.firebaseConfigured);
   const authUser = useCloudSyncStore((s) => s.authUser);
   const authLoading = useCloudSyncStore((s) => s.authLoading);
@@ -156,7 +158,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
         <div className="flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-sm font-extrabold text-ink dark:text-off-white">
             <Lock className="h-4 w-4 text-shakti-purple" />
-            Firebase Authentication
+            {t('ui.firebaseAuth')}
           </h2>
           <span className="rounded-md bg-stone/10 px-2 py-0.5 text-[10px] font-bold text-stone">
             {firebaseConfigured ? (authUser ? 'SIGNED IN' : 'SIGNED OUT') : 'NOT CONFIGURED'}
@@ -184,7 +186,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
                 className="flex items-center justify-center gap-1.5 rounded-xl bg-error-red/10 px-3 py-2.5 text-xs font-bold text-error-red cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Delete Account
+                {t('ui.deleteAccount')}
               </button>
             </div>
           </div>
@@ -253,7 +255,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
                 onClick={() => void handlePasswordReset()}
                 className="w-full text-center text-[11px] font-semibold text-shakti-purple cursor-pointer"
               >
-                Forgot Password? Send Reset Email
+                {t('ui.forgotPasswordReset')}
               </button>
             )}
           </form>
@@ -262,21 +264,21 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
 
       {/* Sync Queue & Controls */}
       <div className="space-y-3 rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal">
-        <h2 className="text-sm font-extrabold text-ink dark:text-off-white">Synchronization Status</h2>
+        <h2 className="text-sm font-extrabold text-ink dark:text-off-white">{t('ui.syncStatus')}</h2>
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="rounded-2xl bg-off-white p-2.5 dark:bg-near-black">
             <p className="text-base font-black text-ink dark:text-off-white">{pendingCount}</p>
-            <p className="text-[10px] font-semibold text-stone">Pending</p>
+            <p className="text-[10px] font-semibold text-stone">{t('common.pending')}</p>
           </div>
           <div className="rounded-2xl bg-off-white p-2.5 dark:bg-near-black">
             <p className="text-base font-black text-error-red">{failedCount}</p>
-            <p className="text-[10px] font-semibold text-stone">Failed</p>
+            <p className="text-[10px] font-semibold text-stone">{t('common.failed')}</p>
           </div>
           <div className="rounded-2xl bg-off-white p-2.5 dark:bg-near-black">
             <p className="text-[11px] font-bold text-ink dark:text-off-white">
               {lastSuccessfulSyncAt ? formatTimestamp(new Date(lastSuccessfulSyncAt)) : 'Never'}
             </p>
-            <p className="text-[10px] font-semibold text-stone">Last Sync</p>
+            <p className="text-[10px] font-semibold text-stone">{t('ui.lastSync')}</p>
           </div>
         </div>
         <div className="flex gap-2">
@@ -287,7 +289,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-shakti-purple py-2.5 text-xs font-bold text-white disabled:opacity-40 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'SYNCING' ? 'animate-spin' : ''}`} />
-            Manual Sync
+            {t('ui.manualSync')}
           </button>
           {failedCount > 0 && (
             <button
@@ -295,7 +297,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
               onClick={() => void handleRetryFailed()}
               className="rounded-xl border border-error-red/30 px-3 py-2.5 text-xs font-bold text-error-red cursor-pointer"
             >
-              Retry Failed
+              {t('ui.retryFailed')}
             </button>
           )}
         </div>
@@ -306,11 +308,11 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
         <div className="flex items-center gap-2">
           <Shield className="h-4 w-4 text-shakti-purple" />
           <h2 className="text-sm font-extrabold text-ink dark:text-off-white">
-            Cloud Privacy Controls (Opt-In)
+            {t('ui.cloudPrivacyControls')}
           </h2>
         </div>
         <p className="text-[11px] text-stone">
-          All sensitive data stays local by default. Only categories you explicitly enable below are queued for Firebase sync.
+          {t('ui.cloudPrivacyDesc')}
         </p>
         <div className="divide-y divide-stone/10 dark:divide-dark-border">
           {consentItems.map((item) => (
@@ -336,9 +338,9 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
       {confirmDeleteAcct && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl dark:bg-charcoal">
-            <h3 className="text-base font-extrabold text-error-red">Delete Firebase Account?</h3>
+            <h3 className="text-base font-extrabold text-error-red">{t('ui.deleteAccountTitle')}</h3>
             <p className="mt-2 text-xs text-stone">
-              This permanently deletes your Firebase authentication account. Local data on your phone remains intact unless deleted separately.
+              {t('ui.deleteAccountDesc')}
             </p>
             <div className="mt-4 flex gap-2">
               <button
@@ -356,7 +358,7 @@ export function CloudSyncScreen({ onBack }: CloudSyncScreenProps): React.JSX.Ele
                 }}
                 className="flex-1 rounded-xl bg-error-red py-2 text-xs font-bold text-white cursor-pointer"
               >
-                Delete Account
+                {t('ui.deleteAccount')}
               </button>
             </div>
           </div>

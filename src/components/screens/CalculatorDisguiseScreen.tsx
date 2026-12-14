@@ -1,5 +1,6 @@
 import { ArrowLeft } from 'lucide-react';
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { APP_CONFIG } from '@/constants/config';
 import { STORAGE_KEYS } from '@/constants/storage';
 import { useDisguiseStore } from '@/stores/disguise.store';
@@ -74,6 +75,7 @@ export function CalculatorDisguiseScreen({
   onUnlocked,
   onBack,
 }: CalculatorDisguiseScreenProps): React.JSX.Element {
+  const { t } = useTranslation();
   const unlock = useDisguiseStore((s) => s.unlock);
   const state = useDisguiseStore((s) => s.calculatorState);
   const setState = useDisguiseStore((s) => s.setCalculatorState);
@@ -152,10 +154,10 @@ export function CalculatorDisguiseScreen({
               className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2 py-1 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Back
+              {t('common.back')}
             </button>
           )}
-          <span>Calculator</span>
+          <span>{t('common.calculator')}</span>
         </div>
         <span>Enter PIN + = to unlock</span>
       </div>

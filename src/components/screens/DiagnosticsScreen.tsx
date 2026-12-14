@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   clearDiagnosticLogs,
@@ -62,6 +63,7 @@ const STATUS_META: Record<
 };
 
 export function DiagnosticsScreen({ onBack }: DiagnosticsScreenProps): React.JSX.Element {
+  const { t } = useTranslation();
   const firebaseConfigured = useCloudSyncStore((s) => s.firebaseConfigured);
   const authUser = useCloudSyncStore((s) => s.authUser);
   const lastSyncError = useCloudSyncStore((s) => s.lastError);
@@ -123,7 +125,7 @@ export function DiagnosticsScreen({ onBack }: DiagnosticsScreenProps): React.JSX
           <ArrowLeft className="h-5 w-5" />
         </button>
         <div>
-          <h1 className="text-xl font-extrabold text-ink dark:text-off-white">System Diagnostics</h1>
+          <h1 className="text-xl font-extrabold text-ink dark:text-off-white">{t('ui.systemDiagnostics')}</h1>
           <p className="text-xs text-stone dark:text-dark-text-secondary">
             Real device, permission, GPS, TTS, storage &amp; cloud health checks
           </p>
@@ -177,7 +179,7 @@ export function DiagnosticsScreen({ onBack }: DiagnosticsScreenProps): React.JSX
             className="flex items-center gap-1.5 rounded-xl border border-stone/20 px-3 py-1.5 text-xs font-bold text-ink dark:border-dark-border dark:text-off-white cursor-pointer"
           >
             <Volume2 className="h-3.5 w-3.5 text-shakti-purple" />
-            Test Voice Notification
+            {t('ui.testVoiceNotification')}
           </button>
           {report && (
             <button
@@ -186,7 +188,7 @@ export function DiagnosticsScreen({ onBack }: DiagnosticsScreenProps): React.JSX
               className="flex items-center gap-1.5 rounded-xl border border-stone/20 px-3 py-1.5 text-xs font-bold text-ink dark:border-dark-border dark:text-off-white cursor-pointer"
             >
               <Download className="h-3.5 w-3.5 text-shakti-purple" />
-              Export Report
+              {t('ui.exportReport')}
             </button>
           )}
         </div>
@@ -259,7 +261,7 @@ export function DiagnosticsScreen({ onBack }: DiagnosticsScreenProps): React.JSX
           )}
         </div>
         {logs.length === 0 ? (
-          <p className="text-xs text-stone">No diagnostic errors logged. Sensitive data is automatically redacted.</p>
+          <p className="text-xs text-stone">{t('ui.noDiagnosticErrors')}</p>
         ) : (
           <div className="max-h-48 space-y-1.5 overflow-auto">
             {logs.map((l) => (

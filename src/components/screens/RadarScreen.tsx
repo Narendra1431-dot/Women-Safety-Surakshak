@@ -160,7 +160,7 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
       {receivedAlerts.length > 0 && (
         <div className="rounded-3xl border border-error-red/40 bg-error-red/10 p-4">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-error-red">
-            Incoming BLE Emergency Alerts ({receivedAlerts.length})
+            {t('ui.incomingBleAlerts')} ({receivedAlerts.length})
           </h2>
           <div className="mt-2 space-y-2">
             {receivedAlerts.slice(0, 5).map((rx) => (

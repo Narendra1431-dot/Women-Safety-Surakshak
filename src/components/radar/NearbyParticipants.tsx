@@ -59,7 +59,7 @@ export function NearbyParticipants({
             className="mb-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-shakti-purple/40 bg-shakti-purple/10 px-4 py-2.5 text-xs font-bold text-shakti-purple hover:bg-shakti-purple/15 cursor-pointer"
           >
             <Bluetooth className="h-4 w-4" />
-            Pair Women Safety BLE Peer
+            {t('ui.pairBlePeer')}
           </button>
         )}
 
@@ -149,7 +149,7 @@ export function NearbyParticipants({
                         >
                           {peer.connectionStatus === 'requested'
                             ? t('radar.approvePeer')
-                            : 'Connect'}
+                            : t('ui.connectPeer')}
                         </button>
                       )}
                       {onSendDirectAlert && (
@@ -158,7 +158,7 @@ export function NearbyParticipants({
                           onClick={() => onSendDirectAlert(peer.participantId)}
                           className="min-h-11 flex-1 rounded-xl bg-error-red px-3 py-2 text-xs font-bold text-white cursor-pointer"
                         >
-                          Send Msg + Location
+                          {t('ui.sendMsgLocation')}
                         </button>
                       )}
                     </div>

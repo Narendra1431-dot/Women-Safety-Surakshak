@@ -213,7 +213,7 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
       {/* Live / Last-Known / Stale GPS Telemetry Card */}
       <div className="rounded-2xl border border-stone/15 bg-white p-4 text-xs dark:border-dark-border dark:bg-charcoal">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-bold text-ink dark:text-off-white">Current Device GPS</span>
+          <span className="font-bold text-ink dark:text-off-white">{t('ui.currentDeviceGps')}</span>
           <span
             className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
               !currentLocation
@@ -260,7 +260,7 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 rounded-full bg-forest-green/15 px-3 py-1 text-xs font-bold text-forest-green">
               <span className="h-2 w-2 rounded-full bg-forest-green animate-ping" />
-              Live Sharing Active
+              {t('ui.liveSharingActive')}
             </span>
             <span className="font-mono text-lg font-extrabold text-shakti-purple tabular-nums">
               {formatCountdown(remainingSeconds)}
@@ -269,7 +269,7 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
 
           <div className="rounded-2xl bg-off-white p-4 dark:bg-near-black">
             <p className="text-xs font-semibold text-stone dark:text-dark-text-secondary">
-              Shareable Google Maps Coordinates
+              {t('ui.shareableMapsCoords')}
             </p>
             <p className="mt-1 whitespace-pre-line break-all font-mono text-xs text-ink dark:text-off-white">
               {formattedLocationBlock ?? shareUrl}
@@ -299,14 +299,14 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
             onClick={stopSharing}
             className="w-full rounded-xl border-2 border-error-red py-3 text-sm font-bold text-error-red hover:bg-error-red/5 cursor-pointer"
           >
-            Stop Sharing Location
+            {t('ui.stopSharingLocation')}
           </button>
         </div>
       ) : (
         <div className="space-y-4 rounded-3xl border border-stone/15 bg-white p-6 dark:border-dark-border dark:bg-charcoal">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
-              Duration (up to 8 hours)
+              {t('ui.durationUpTo8h')}
             </p>
             <div className="mt-2.5 grid grid-cols-4 gap-2">
               {LIVE_LOCATION_DURATION_OPTIONS_HOURS.map((opt) => (
@@ -354,7 +354,7 @@ export function LiveLocationScreen({ onBack }: ScreenProps): React.JSX.Element {
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-shakti-purple py-3.5 text-sm font-bold text-white shadow cursor-pointer"
           >
             <Share2 className="h-4 w-4" />
-            Start Live Location Share
+            {t('ui.startLiveShare')}
           </button>
         </div>
       )}
@@ -637,7 +637,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
 
           <div className="rounded-2xl bg-off-white p-6 text-center dark:bg-near-black">
             <p className="text-xs uppercase tracking-wider text-stone dark:text-dark-text-secondary">
-              Time Remaining
+              {t('ui.timeRemaining')}
             </p>
             <p
               className={`mt-2 font-mono text-4xl font-black tabular-nums ${
@@ -669,7 +669,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
                 className="flex items-center justify-center gap-1.5 rounded-xl border border-shakti-purple py-2.5 text-xs font-bold text-shakti-purple cursor-pointer"
               >
                 <Clock className="h-4 w-4" />
-                Extend +15m
+                {t('ui.extend15m')}
               </button>
               <button
                 type="button"
@@ -677,7 +677,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
                 className="flex items-center justify-center gap-1.5 rounded-xl border border-stone/25 py-2.5 text-xs font-bold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
               >
                 <ShieldAlert className="h-4 w-4" />
-                Cancel Journey
+                {t('ui.cancelJourney')}
               </button>
             </div>
           </div>
@@ -706,7 +706,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
           <div>
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
-                Estimated Travel Time (ETA)
+                {t('ui.estimatedTravelTime')}
               </label>
               <span className="text-xs font-bold text-shakti-purple">
                 {formatEta(etaMinutes)}
@@ -735,7 +735,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-shakti-purple py-3.5 text-sm font-bold text-white shadow cursor-pointer"
           >
             <Navigation className="h-4 w-4" />
-            Start Safe Journey Watchdog
+            {t('ui.startJourneyWatchdog')}
           </button>
         </form>
       )}

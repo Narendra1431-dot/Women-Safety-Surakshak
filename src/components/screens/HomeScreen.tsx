@@ -229,7 +229,7 @@ export function HomeScreen({
           className="flex items-center gap-1.5 rounded-xl border border-stone/20 bg-white px-3 py-2 text-xs font-semibold text-ink shadow-xs transition hover:border-shakti-purple dark:border-dark-border dark:bg-charcoal dark:text-off-white cursor-pointer"
         >
           <Calculator className="h-4 w-4 text-shakti-purple" />
-          <span className="hidden sm:inline">Calculator</span>
+          <span className="hidden sm:inline">{t('common.calculator')}</span>
         </button>
       </div>
 
@@ -384,7 +384,7 @@ export function HomeScreen({
                     className="inline-flex items-center gap-1 rounded-lg bg-shakti-purple px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
-                    Open SMS Draft
+                    {t('common.openSmsDraft')}
                   </button>
                 )}
                 <button
@@ -404,7 +404,7 @@ export function HomeScreen({
                     className="inline-flex items-center gap-1 rounded-lg border border-stone/30 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink dark:bg-charcoal dark:text-off-white cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    Retry Sync
+                    {t('common.retrySync')}
                   </button>
                 )}
               </div>
@@ -536,7 +536,7 @@ export function HomeScreen({
             onClick={onOpenAuth}
             className="shrink-0 rounded-xl bg-shakti-purple px-3 py-2 text-xs font-bold text-white cursor-pointer"
           >
-            Sign In
+            {t('common.signIn')}
           </button>
         </div>
       )}
@@ -613,7 +613,7 @@ export function HomeScreen({
             {t('home.quickDial')}
           </h2>
           <span className="text-[11px] font-medium text-stone dark:text-dark-text-secondary">
-            India Official Helplines
+            {t('ui.indiaOfficialHelplines')}
           </span>
         </div>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -746,7 +746,7 @@ export function HomeScreen({
                 }}
                 className="flex-1 rounded-xl bg-shakti-purple py-2.5 text-sm font-bold text-white cursor-pointer"
               >
-                Sign In
+                {t('common.signIn')}
               </button>
             </div>
           </div>

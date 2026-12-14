@@ -107,7 +107,7 @@ export function CommunityScreen(): React.JSX.Element {
               : 'text-stone dark:text-dark-text-secondary'
           }`}
         >
-          All India
+          {t('ui.allIndia')}
         </button>
       </div>
 
@@ -156,9 +156,9 @@ export function CommunityScreen(): React.JSX.Element {
               onChange={(e) => setPostType(e.target.value as PostType)}
               className="rounded-lg border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs font-semibold dark:border-dark-border dark:bg-near-black dark:text-off-white"
             >
-              <option value="text">Update</option>
-              <option value="incident">Safety Alert</option>
-              <option value="help_request">Help Request</option>
+              <option value="text">{t('ui.postUpdate')}</option>
+              <option value="incident">{t('ui.postSafetyAlert')}</option>
+              <option value="help_request">{t('ui.postHelpRequest')}</option>
             </select>
             <label className="flex items-center gap-1.5 font-medium text-stone dark:text-dark-text-secondary">
               <input
@@ -176,7 +176,7 @@ export function CommunityScreen(): React.JSX.Element {
                 onChange={(e) => setIncludeLocation(e.target.checked)}
                 className="accent-shakti-purple"
               />
-              Attach GPS
+              {t('ui.attachGps')}
             </label>
           </div>
           <button
@@ -233,7 +233,7 @@ export function CommunityScreen(): React.JSX.Element {
                   className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-shakti-purple hover:underline"
                 >
                   <MapPin className="h-3.5 w-3.5" />
-                  View Shared Location
+                  {t('ui.viewSharedLocation')}
                 </a>
               )}
             </div>

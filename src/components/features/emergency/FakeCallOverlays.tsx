@@ -79,8 +79,7 @@ export function FakeCallScheduler({
         </div>
 
         <p className="mt-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-          Simulated Safety Call: Plays an interactive local voice script. Does not place or receive
-          a real cellular call.
+          {t('ui.simulatedCallBanner')}
         </p>
 
         <div className="mt-4 space-y-4">
@@ -99,7 +98,7 @@ export function FakeCallScheduler({
 
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
-              Simulated Caller Label
+              {t('ui.simulatedCallerLabel')}
             </label>
             <input
               type="text"
@@ -169,7 +168,7 @@ export function FakeCallScheduler({
             }}
             className="w-full rounded-xl bg-[#059669] py-3 text-sm font-bold text-white shadow hover:bg-[#047857] cursor-pointer"
           >
-            {delaySeconds === 0 ? 'Ring Immediately' : t('emergency.scheduleCall')}
+            {delaySeconds === 0 ? t('ui.ringImmediately') : t('emergency.scheduleCall')}
           </button>
         </div>
       </div>
@@ -849,7 +848,7 @@ export function IncomingCallOverlay({
               className="flex flex-col items-center justify-center gap-1 rounded-xl bg-white/10 py-2.5 font-bold text-white cursor-pointer"
             >
               {language === 'en' ? 'EN' : language === 'te' ? 'తెలుగు' : language === 'hi' ? 'हिन्दी' : 'मराठी'}
-              <span className="text-[10px] font-normal opacity-75">Lang</span>
+              <span className="text-[10px] font-normal opacity-75">{t('ui.langShort')}</span>
             </button>
           </div>
 
@@ -879,7 +878,7 @@ export function IncomingCallOverlay({
               }
               className="rounded-xl bg-white/15 px-3 py-3 text-xs font-semibold text-white cursor-pointer"
             >
-              Quick Reply
+              {t('ui.quickReply')}
             </button>
           </div>
 

@@ -545,7 +545,7 @@ export function MapScreen({
 
       {mapLayer === 'traffic' && (
         <p className="rounded-xl bg-saffron/15 px-3 py-2 text-[11px] font-medium text-saffron">
-          Live traffic layer requires a licensed Google Maps Traffic key (unavailable in current build). Displaying Normal map tiles.
+          {t('ui.liveTrafficNote')}
         </p>
       )}
 
@@ -759,11 +759,11 @@ export function MapScreen({
         <div className="absolute bottom-3 left-3 flex items-center gap-3 rounded-xl bg-black/70 px-3 py-1.5 text-[11px] backdrop-blur-xs">
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-primary-red" />
-            Verified Unsafe
+            {t('ui.verifiedUnsafe')}
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-saffron" />
-            Pending Review
+            {t('ui.pendingReview')}
           </span>
         </div>
       </div>
@@ -827,7 +827,7 @@ export function MapScreen({
       {viewMode === 'unsafe' ? (
         <div className="space-y-2.5">
           <p className="rounded-xl bg-stone/10 px-3 py-2 text-[11px] text-stone dark:text-dark-text-secondary">
-            Unverified reports are community-submitted and not confirmed. Absence of reports does not guarantee an area is safe.
+            {t('ui.unverifiedReportNote')}
           </p>
           {unsafeAreas.map((area) => {
             const distLabel = currentLocation
@@ -874,7 +874,7 @@ export function MapScreen({
         <div className="space-y-3">
           {/* National Helplines (kept separate from facility phone numbers) */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-primary-red/25 bg-primary-red/5 px-3 py-2 text-xs">
-            <span className="font-bold text-primary-red">Official Helplines:</span>
+            <span className="font-bold text-primary-red">{t('ui.officialHelplinesLabel')}</span>
             <div className="flex flex-wrap gap-1.5">
               {PREDEFINED_EMERGENCY_NUMBERS.slice(0, 3).map((h) => (
                 <button
@@ -1098,7 +1098,7 @@ export function MapScreen({
 
             <div>
               <label className="text-xs font-semibold text-stone dark:text-dark-text-secondary">
-                Location Title
+                {t('ui.locationTitle')}
               </label>
               <input
                 required
@@ -1127,7 +1127,7 @@ export function MapScreen({
               type="submit"
               className="w-full rounded-xl bg-primary-red py-3 text-sm font-bold text-white cursor-pointer"
             >
-              Submit Unsafe Pin
+              {t('ui.submitUnsafePin')}
             </button>
           </form>
         </div>

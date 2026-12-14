@@ -154,7 +154,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
               }}
               className="text-xs font-semibold text-stone hover:underline cursor-pointer"
             >
-              Cancel Edit
+              {t('ui.cancelEdit')}
             </button>
           )}
         </div>
@@ -234,7 +234,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
                       title="Set as Primary"
                     >
                       <Star className="h-3.5 w-3.5" />
-                      Set Primary
+                      {t('ui.setPrimary')}
                     </button>
                   )}
                   <button
@@ -276,7 +276,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
         >
           <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl dark:bg-charcoal">
             <h3 className="text-base font-bold text-ink dark:text-off-white">
-              Remove Emergency Contact?
+              {t('ui.removeContactTitle')}
             </h3>
             <p className="mt-2 text-xs text-stone dark:text-dark-text-secondary">
               This contact will no longer receive SOS alerts or quick call handoffs.
@@ -297,7 +297,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
                 }}
                 className="flex-1 rounded-xl bg-error-red py-2 text-xs font-bold text-white cursor-pointer"
               >
-                Remove Contact
+                {t('ui.removeContact')}
               </button>
             </div>
           </div>
@@ -306,7 +306,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
 
       <div className="space-y-2.5">
         <h2 className="text-xs font-bold uppercase tracking-wider text-stone dark:text-dark-text-secondary">
-          Government Helplines (Protected)
+          {t('ui.govHelplinesProtected')}
         </h2>
         <div className="grid gap-2 sm:grid-cols-2">
           {PREDEFINED_EMERGENCY_NUMBERS.map((h) => (
@@ -482,7 +482,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
               onClick={() => void SurakshakNative.openBatteryOptimizationSettings()}
               className="mt-2 rounded-lg bg-saffron px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
             >
-              Disable Battery Optimization
+              {t('ui.disableBatteryOpt')}
             </button>
           )}
         </div>
@@ -534,7 +534,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
 
           <div className="flex items-center justify-between rounded-2xl border border-stone/15 px-3.5 py-2.5 text-xs dark:border-dark-border">
             <span className="font-medium text-ink dark:text-off-white">
-              Share GPS Location in Escalations
+              {t('ui.shareGpsEscalations')}
             </span>
             <input
               type="checkbox"
@@ -568,7 +568,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
               onClick={() => triggerCheckInReminder('interval_elapsed')}
               className="flex-1 rounded-xl border border-stone/25 py-2.5 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white cursor-pointer"
             >
-              Test Reminder Prompt
+              {t('ui.testReminderPrompt')}
             </button>
             <button
               type="button"
@@ -580,7 +580,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
               }}
               className="flex-1 rounded-xl border border-stone/25 py-2.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
             >
-              Stop Session
+              {t('ui.stopSession')}
             </button>
           </div>
         </div>
@@ -610,7 +610,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
 
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
-              Repeat Reminder Interval
+              {t('ui.repeatReminderInterval')}
             </p>
             <div className="mt-2 grid grid-cols-3 gap-2">
               {[30, 60, 120].map((sec) => (
@@ -641,7 +641,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
           </label>
 
           <label className="flex items-center justify-between gap-2 text-xs font-medium text-ink dark:text-off-white">
-            <span>Include GPS location in check-in alerts</span>
+            <span>{t('ui.includeGpsCheckin')}</span>
             <input
               type="checkbox"
               checked={locationSharingEnabled}
@@ -659,7 +659,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
             />
             <span>
               <strong className="block text-ink dark:text-off-white">
-                Explicit Auto-Escalation Consent
+                {t('ui.explicitEscalationConsent')}
               </strong>
               <span className="text-[11px] text-stone dark:text-dark-text-secondary">
                 If I miss {checkInConfig.maxMissedReminders} consecutive reminders, prepare an
@@ -674,7 +674,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
             onClick={handleStart}
             className="w-full rounded-xl bg-[#0284C7] py-3.5 text-sm font-bold text-white shadow cursor-pointer"
           >
-            Start Safe Check-In
+            {t('ui.startSafeCheckin')}
           </button>
         </div>
       )}
@@ -735,14 +735,14 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
         <div className="space-y-2.5 rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-bold uppercase tracking-wider text-stone dark:text-dark-text-secondary">
-              Reminder & Escalation Log
+              {t('ui.reminderEscalationLog')}
             </h2>
             <button
               type="button"
               onClick={clearCheckInHistory}
               className="text-[11px] font-semibold text-error-red hover:underline cursor-pointer"
             >
-              Clear Log
+              {t('ui.clearLog')}
             </button>
           </div>
           {checkInEscalations.slice(0, 5).map((esc) => (
@@ -1022,7 +1022,7 @@ export function SilentRecordingScreen({ onBack }: ScreenProps): React.JSX.Elemen
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-error-red/30 bg-error-red/10 p-3.5 text-xs text-error-red">
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 shrink-0" />
-            <span>Microphone permission is denied. Enable Microphone access to record audio.</span>
+            <span>{t('ui.micPermissionDenied')}</span>
           </div>
           {isAndroidNativeApp() && (
             <button
@@ -1615,7 +1615,7 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
               onClick={resetForm}
               className="text-xs font-semibold text-stone hover:underline cursor-pointer"
             >
-              Cancel Edit
+              {t('ui.cancelEdit')}
             </button>
           )}
         </div>
@@ -1773,7 +1773,7 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
               onChange={(e) => setCategoryFilter(e.target.value as 'all' | UnsafeAreaCategory)}
               className="rounded-xl border border-stone/20 bg-white px-2.5 py-2 text-xs dark:border-dark-border dark:bg-charcoal dark:text-off-white"
             >
-              <option value="all">All Categories</option>
+              <option value="all">{t('common.allCategories')}</option>
               {UNSAFE_AREA_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
                   {t(UNSAFE_CATEGORY_LABEL_KEY[cat])}
@@ -1785,10 +1785,10 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
               onChange={(e) => setDateFilter(e.target.value as 'all' | 'today' | '7d' | '30d')}
               className="rounded-xl border border-stone/20 bg-white px-2.5 py-2 text-xs dark:border-dark-border dark:bg-charcoal dark:text-off-white"
             >
-              <option value="all">All Dates</option>
-              <option value="today">Today</option>
-              <option value="7d">Last 7 Days</option>
-              <option value="30d">Last 30 Days</option>
+              <option value="all">{t('common.allDates')}</option>
+              <option value="today">{t('common.today')}</option>
+              <option value="7d">{t('common.last7Days')}</option>
+              <option value="30d">{t('common.last30Days')}</option>
             </select>
           </div>
 
