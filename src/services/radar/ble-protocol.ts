@@ -8,6 +8,86 @@ export interface BleEmergencyPayload {
   longitude: number | null;
   accuracy: number | null;
   timestamp: number;
+  nonce?: string;
+  sig?: string;
+}
+
+export const MAX_BLE_REPLAY_AGE_MS = 5 * 60_000;
+
+export function computeBleIntegrityTag(payload: Omit<BleEmergencyPayload, 'sig'>): string {
+  const canonical = [
+    payload.type,
+    payload.alertId,
+    payload.incidentId ?? '',
+    payload.senderId,
+    payload.message,
+    payload.latitude ?? '',
+    payload.longitude ?? '',
+    payload.accuracy ?? '',
+    payload.timestamp,
+    payload.nonce ?? '',
+  ].join('|');
+  // FNV-1a 64-bit style dual 32-bit digest for synchronous, offline-safe integrity verification
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < canonical.length; i += 1) {
+    const c = canonical.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (c + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function signBleEmergencyPayload(
+  payload: Omit<BleEmergencyPayload, 'sig' | 'nonce'> & { nonce?: string },
+): BleEmergencyPayload {
+  const nonce = payload.nonce ?? Math.random().toString(36).slice(2, 10);
+  const unsigned: Omit<BleEmergencyPayload, 'sig'> = {
+    ...payload,
+    nonce,
+  };
+  return {
+    ...unsigned,
+    sig: computeBleIntegrityTag(unsigned),
+  };
+}
+
+export function verifyBleEmergencyPayload(
+  payload: BleEmergencyPayload,
+  nowMs = Date.now(),
+): { valid: boolean; reason?: string } {
+  if (Math.abs(nowMs - payload.timestamp) > MAX_BLE_REPLAY_AGE_MS) {
+    return { valid: false, reason: 'stale_or_replayed_timestamp' };
+  }
+  if (payload.sig) {
+    const { sig, ...unsigned } = payload;
+    if (computeBleIntegrityTag(unsigned) !== sig) {
+      return { valid: false, reason: 'integrity_mismatch' };
+    }
+  }
+  return { valid: true };
+}
+
+export class BleReplayGuard {
+  private seenIds = new Map<string, number>();
+
+  accept(alertId: string, timestamp: number, nowMs = Date.now()): boolean {
+    if (Math.abs(nowMs - timestamp) > MAX_BLE_REPLAY_AGE_MS) {
+      return false;
+    }
+    for (const [id, ts] of this.seenIds.entries()) {
+      if (nowMs - ts > MAX_BLE_REPLAY_AGE_MS) {
+        this.seenIds.delete(id);
+      }
+    }
+    if (this.seenIds.has(alertId)) {
+      return false;
+    }
+    this.seenIds.set(alertId, nowMs);
+    return true;
+  }
 }
 
 export function chunkBlePayload(payload: string, maxFrameBytes = 180): string[] {
@@ -88,6 +168,8 @@ export function parseBleEmergencyPayload(raw: string): BleEmergencyPayload | nul
       longitude: typeof parsed.longitude === 'number' ? parsed.longitude : null,
       accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : null,
       timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : Date.now(),
+      nonce: typeof parsed.nonce === 'string' ? parsed.nonce : undefined,
+      sig: typeof parsed.sig === 'string' ? parsed.sig : undefined,
     };
   } catch {
     return null;

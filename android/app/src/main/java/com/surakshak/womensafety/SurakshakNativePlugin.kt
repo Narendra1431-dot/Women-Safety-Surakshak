@@ -130,10 +130,12 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var ringtoneBurstRunnable: Runnable? = null
     private var bleScanner: BluetoothLeScanner? = null
     private var bleScanCallback: ScanCallback? = null
+    private var bleScanTimeoutRunnable: Runnable? = null
     private var bleAdvertiser: BluetoothLeAdvertiser? = null
     private var bleAdvertiseCallback: AdvertiseCallback? = null
     private var bleGattServer: BluetoothGattServer? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
+    private val discoveredBleTimestamps = mutableMapOf<String, Long>()
     private val receivedBleAlertHashes = mutableSetOf<Int>()
     private val bleChunkBuffers = mutableMapOf<String, MutableMap<Int, String>>()
     private val dispatchedSmsKeys = mutableSetOf<String>()
@@ -1639,7 +1641,12 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         }
 
         stopBleScanInternal()
-        discoveredBleDevices.clear()
+        val nowMs = System.currentTimeMillis()
+        val staleAddrs = discoveredBleTimestamps.filterValues { nowMs - it > 60_000L }.keys.toList()
+        for (stale in staleAddrs) {
+            discoveredBleTimestamps.remove(stale)
+            discoveredBleDevices.remove(stale)
+        }
         bleScanner = scanner
 
         val serviceUuid = ParcelUuid(UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53"))
@@ -1651,6 +1658,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 val dev = result?.device ?: return
                 val addr = dev.address ?: return
                 discoveredBleDevices[addr] = dev
+                discoveredBleTimestamps[addr] = System.currentTimeMillis()
                 val serviceData = result.scanRecord?.getServiceData(serviceUuid)
                 val advertisedId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
                 val suffix = addr.replace(":", "").takeLast(8).uppercase()
@@ -1672,12 +1680,14 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         try {
             scanner.startScan(listOf(filter), settings, cb)
             // Respect Android background scanning limits with a 25s scan window
-            mainHandler.postDelayed({
+            val timeoutRun = Runnable {
                 if (bleScanCallback === cb) {
                     stopBleScanInternal()
                     notifyListeners("onBleScanTimeout", JSObject().put("timedOut", true))
                 }
-            }, 25_000L)
+            }
+            bleScanTimeoutRunnable = timeoutRun
+            mainHandler.postDelayed(timeoutRun, 25_000L)
             call.resolve(JSObject().put("started", true).put("status", "active"))
         } catch (e: SecurityException) {
             call.resolve(JSObject().put("started", false).put("status", "permission_denied").put("error", e.message))
@@ -1693,6 +1703,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     }
 
     private fun stopBleScanInternal() {
+        bleScanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        bleScanTimeoutRunnable = null
         val cb = bleScanCallback
         val scanner = bleScanner
         if (cb != null && scanner != null) {
@@ -1992,7 +2004,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                             gatt
                         )
                     }
-                })
+                }, BluetoothDevice.TRANSPORT_LE)
                 if (attempt == 0) {
                     mainHandler.postDelayed({
                         finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_timeout"), gattRef)

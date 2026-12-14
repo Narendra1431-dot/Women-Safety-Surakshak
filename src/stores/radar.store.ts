@@ -5,7 +5,12 @@ import {
   DEFAULT_MESH_ALERT_MESSAGE,
   dispatchHybridEmergencyAlert,
 } from '@/services/radar/emergency.service';
-import { parseBleEmergencyPayload } from '@/services/radar/ble-protocol';
+import {
+  BleReplayGuard,
+  parseBleEmergencyPayload,
+  signBleEmergencyPayload,
+  verifyBleEmergencyPayload,
+} from '@/services/radar/ble-protocol';
 import { generateAnonymousParticipantId } from '@/services/radar/mesh.service';
 import {
   isInternetOnline,
@@ -23,6 +28,8 @@ import type { EmergencyContact, Language } from '@/types/user.types';
 const RADAR_HISTORY_STORAGE_KEY = 'ws_radar_alert_history';
 const MAX_ALERT_HISTORY = 20;
 const blePeerAddresses = new Map<string, string>();
+const bleReplayGuard = new BleReplayGuard();
+const STALE_PEER_MS = 60_000;
 let bleListenerAttached = false;
 
 function loadStoredAlertHistory(): MeshEmergencyRecord[] {
@@ -183,6 +190,11 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         });
         void SurakshakNative.addListener('onBleAlertReceived', (ev) => {
           const parsed = parseBleEmergencyPayload(ev.payload);
+          if (parsed) {
+            const integrity = verifyBleEmergencyPayload(parsed);
+            if (!integrity.valid) return;
+            if (!bleReplayGuard.accept(parsed.alertId, parsed.timestamp)) return;
+          }
           const rxItem: ReceivedBleAlert = {
             id: parsed?.alertId ?? `ble_rx_${ev.fromAddress}_${ev.receivedAt}`,
             fromAddress: ev.fromAddress,
@@ -215,6 +227,10 @@ export const useRadarStore = create<RadarState>((set, get) => ({
           });
         });
         void SurakshakNative.addListener('onBleScanTimeout', () => {
+          const cutoff = Date.now() - STALE_PEER_MS;
+          set((state) => ({
+            participants: state.participants.filter((p) => p.lastSeenAt >= cutoff),
+          }));
           if (get().scanState === 'scanning') {
             window.setTimeout(() => {
               if (get().scanState === 'scanning') {
@@ -370,17 +386,19 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     const state = get();
     const alertId = `alert_${now}_${state.anonymousId}`;
     const emergencyMsg = 'I am here. I need emergency help. Please contact me and help.';
-    const payload = JSON.stringify({
-      type: 'SURAKSHAK_BLE_SOS',
-      alertId,
-      incidentId: alertId,
-      senderId: state.anonymousId,
-      message: emergencyMsg,
-      latitude,
-      longitude,
-      accuracy,
-      timestamp: now,
-    });
+    const payload = JSON.stringify(
+      signBleEmergencyPayload({
+        type: 'SURAKSHAK_BLE_SOS',
+        alertId,
+        incidentId: alertId,
+        senderId: state.anonymousId,
+        message: emergencyMsg,
+        latitude,
+        longitude,
+        accuracy,
+        timestamp: now,
+      }),
+    );
 
     set({
       bleDeliveryNote: `Sending emergency message + location to ${participantId}...`,
@@ -464,17 +482,19 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         (p) => p.consentApproved || p.connectionStatus === 'connected',
       );
       const bleTargets = targetPeers.length > 0 ? targetPeers : state.participants;
-      const blePayload = JSON.stringify({
-        type: 'SURAKSHAK_BLE_SOS',
-        alertId,
-        incidentId: alertId,
-        senderId: state.anonymousId,
-        message: 'I am here. I need emergency help. Please contact me and help.',
-        latitude: state.shareLocationEnabled ? latitude : null,
-        longitude: state.shareLocationEnabled ? longitude : null,
-        accuracy: state.shareLocationEnabled ? accuracy : null,
-        timestamp: Date.now(),
-      });
+      const blePayload = JSON.stringify(
+        signBleEmergencyPayload({
+          type: 'SURAKSHAK_BLE_SOS',
+          alertId,
+          incidentId: alertId,
+          senderId: state.anonymousId,
+          message: 'I am here. I need emergency help. Please contact me and help.',
+          latitude: state.shareLocationEnabled ? latitude : null,
+          longitude: state.shareLocationEnabled ? longitude : null,
+          accuracy: state.shareLocationEnabled ? accuracy : null,
+          timestamp: Date.now(),
+        }),
+      );
       for (const peer of bleTargets) {
         const addr = blePeerAddresses.get(peer.participantId);
         if (!addr) continue;

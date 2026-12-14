@@ -96,7 +96,12 @@ export function NearbyParticipants({
                       {peer.approxMeters !== null
                         ? ` • ${t('radar.approxDistance', { meters: peer.approxMeters })}`
                         : ''}{' '}
-                      • {t('radar.hopCount', { count: peer.hopCount })}
+                      • {t('radar.hopCount', { count: peer.hopCount })} •{' '}
+                      {new Date(peer.lastSeenAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
                     </p>
                   </div>
                   <span
