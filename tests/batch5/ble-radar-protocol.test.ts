@@ -1,4 +1,60 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { mockState, mockListeners, sendBleRadarPacketMock } = vi.hoisted(() => ({
+  mockState: { isAndroid: false },
+  mockListeners: new Map<string, (data: unknown) => void>(),
+  sendBleRadarPacketMock: vi
+    .fn()
+    .mockResolvedValueOnce({
+      sent: true,
+      status: 'received',
+      ack: false,
+      receivedByPeerApp: false,
+      chunks: 2,
+      mtu: 185,
+    })
+    .mockResolvedValueOnce({
+      sent: true,
+      status: 'acknowledged',
+      ack: true,
+      receivedByPeerApp: true,
+      chunks: 2,
+      mtu: 185,
+    }),
+}));
+
+vi.mock('@/services/android/surakshak-native', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/android/surakshak-native')>();
+  return {
+    ...actual,
+    isAndroidNativeApp: () => mockState.isAndroid,
+    SurakshakNative: {
+      getBluetoothStatus: vi.fn().mockResolvedValue({
+        supported: true,
+        enabled: true,
+        permissionGranted: true,
+        advertisePermissionGranted: true,
+        scannerAvailable: true,
+        blePeripheralSupported: false,
+        multipleAdvSupported: false,
+      }),
+      addListener: vi.fn((eventName: string, fn: (data: unknown) => void) => {
+        mockListeners.set(eventName, fn);
+        return Promise.resolve({ remove: async () => undefined });
+      }),
+      startBleRadarScan: vi.fn().mockResolvedValue({ started: true, status: 'active' }),
+      stopBleRadarScan: vi.fn().mockResolvedValue({ stopped: true }),
+      startBleAdvertising: vi.fn().mockResolvedValue({
+        advertising: false,
+        status: 'unsupported',
+        error: 'ble_peripheral_unsupported',
+      }),
+      stopBleAdvertising: vi.fn().mockResolvedValue({ stopped: true }),
+      sendBleRadarPacket: sendBleRadarPacketMock,
+    },
+  };
+});
+
 import {
   BleChunkReassembler,
   BleReplayGuard,
@@ -17,6 +73,8 @@ import { useRadarStore } from '@/stores/radar.store';
 describe('Surakshak BLE Protocol, Integrity & Replay Protection', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockState.isAndroid = false;
+    mockListeners.clear();
     useRadarStore.getState().stopRadar();
     vi.restoreAllMocks();
   });
@@ -97,5 +155,47 @@ describe('Surakshak BLE Protocol, Integrity & Replay Protection', () => {
     const status = await probeBrowserBluetoothStatus();
     expect(status).toBe('unsupported');
     expect(useRadarStore.getState().participants).toEqual([]);
+  });
+
+  it('tracks DISCOVERED -> SENDING -> RECEIVED vs ACKNOWLEDGED -> FAILED honestly on Android BLE', async () => {
+    mockState.isAndroid = true;
+
+    await useRadarStore.getState().startRadar();
+    expect(useRadarStore.getState().scanState).toBe('scanning');
+    expect(useRadarStore.getState().blePeripheralSupported).toBe(false);
+
+    // Simulate real peer discovered via scan callback
+    mockListeners.get('onBlePeerDiscovered')?.({
+      participantId: 'WS-REALPEER',
+      address: 'AA:BB:CC:DD:EE:FF',
+      rssi: -64,
+    });
+    expect(useRadarStore.getState().peerDeliveryStates['WS-REALPEER']).toBe('discovered');
+
+    // Case 1: GATT write succeeded, no ACK notification -> 'received' (NOT acknowledged)
+    await useRadarStore.getState().sendDirectPeerAlert({
+      participantId: 'WS-REALPEER',
+      language: 'en',
+      latitude: 17.385,
+      longitude: 78.486,
+      accuracy: 10,
+    });
+    expect(sendBleRadarPacketMock).toHaveBeenCalledTimes(1);
+    expect(useRadarStore.getState().peerDeliveryStates['WS-REALPEER']).toBe('received');
+
+    // Case 2: App-level ACK notification received -> 'acknowledged'
+    await useRadarStore.getState().sendDirectPeerAlert({
+      participantId: 'WS-REALPEER',
+      language: 'en',
+      latitude: 17.385,
+      longitude: 78.486,
+      accuracy: 10,
+    });
+    expect(useRadarStore.getState().peerDeliveryStates['WS-REALPEER']).toBe('acknowledged');
+
+    // Case 3: Bluetooth turned off mid-session -> honest disabled state
+    mockListeners.get('onBluetoothStateChanged')?.({ supported: true, enabled: false });
+    expect(useRadarStore.getState().bluetoothStatus).toBe('disabled');
+    expect(useRadarStore.getState().scanState).toBe('idle');
   });
 });

@@ -5,6 +5,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
@@ -134,6 +135,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var bleAdvertiser: BluetoothLeAdvertiser? = null
     private var bleAdvertiseCallback: AdvertiseCallback? = null
     private var bleGattServer: BluetoothGattServer? = null
+    private var bleGattChar: BluetoothGattCharacteristic? = null
+    private val subscribedBleClients = java.util.concurrent.ConcurrentHashMap<String, BluetoothDevice>()
+    private var bluetoothStateReceiver: BroadcastReceiver? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
     private val discoveredBleTimestamps = mutableMapOf<String, Long>()
     private val receivedBleAlertHashes = mutableSetOf<Int>()
@@ -157,6 +161,30 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .put("timestamp", snap.timestamp)
             notifyListeners("onMotionState", payload)
         }
+        val btReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+                    stopBleScanInternal()
+                    stopBleAdvertisingInternal()
+                    discoveredBleDevices.clear()
+                    discoveredBleTimestamps.clear()
+                }
+                val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val adapter = bm?.adapter
+                notifyListeners(
+                    "onBluetoothStateChanged",
+                    JSObject()
+                        .put("supported", adapter != null)
+                        .put("enabled", adapter?.isEnabled ?: false)
+                )
+            }
+        }
+        try {
+            context.registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+            bluetoothStateReceiver = btReceiver
+        } catch (_: Exception) {}
     }
 
     override fun handleOnDestroy() {
@@ -165,6 +193,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         stopBleAdvertisingInternal()
         motionDetector?.stop()
         releaseAudioInternal()
+        bluetoothStateReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        bluetoothStateReceiver = null
         smsStatusReceiver?.let {
             try { context.unregisterReceiver(it) } catch (_: Exception) {}
         }
@@ -1580,13 +1612,23 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         val advertiseGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
         } else scanGranted
+        val locationPermissionGranted =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationServicesEnabled = try {
+            lm != null && (lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
+        } catch (_: Exception) { false }
         call.resolve(
             JSObject()
                 .put("supported", supported)
                 .put("enabled", enabled)
                 .put("permissionGranted", scanGranted)
                 .put("advertisePermissionGranted", advertiseGranted)
+                .put("scannerAvailable", adapter?.bluetoothLeScanner != null)
                 .put("blePeripheralSupported", adapter?.bluetoothLeAdvertiser != null)
+                .put("multipleAdvSupported", adapter?.isMultipleAdvertisementSupported ?: false)
+                .put("locationPermissionGranted", locationPermissionGranted)
+                .put("locationServicesEnabled", locationServicesEnabled)
         )
     }
 
@@ -1653,26 +1695,49 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         val filter = ScanFilter.Builder().setServiceUuid(serviceUuid).build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
 
+        fun handleScanResult(result: ScanResult?, requireUuidCheck: Boolean) {
+            val dev = result?.device ?: return
+            val addr = dev.address ?: return
+            val record = result.scanRecord
+            val serviceData = record?.getServiceData(serviceUuid)
+            val hasServiceUuid = record?.serviceUuids?.contains(serviceUuid) == true
+            if (requireUuidCheck && !hasServiceUuid && serviceData == null) {
+                return
+            }
+            discoveredBleDevices[addr] = dev
+            discoveredBleTimestamps[addr] = System.currentTimeMillis()
+            val rawAdvId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.removePrefix("WS1|")?.trim()
+            val advertisedId = rawAdvId?.takeIf { it.isNotEmpty() }
+            val suffix = addr.replace(":", "").takeLast(8).uppercase()
+            val participantId = advertisedId ?: "WS-$suffix"
+            notifyListeners(
+                "onBlePeerDiscovered",
+                JSObject()
+                    .put("participantId", participantId)
+                    .put("address", addr)
+                    .put("rssi", result.rssi)
+            )
+        }
+
+        var usingUnfilteredFallback = false
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                val dev = result?.device ?: return
-                val addr = dev.address ?: return
-                discoveredBleDevices[addr] = dev
-                discoveredBleTimestamps[addr] = System.currentTimeMillis()
-                val serviceData = result.scanRecord?.getServiceData(serviceUuid)
-                val advertisedId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
-                val suffix = addr.replace(":", "").takeLast(8).uppercase()
-                val participantId = advertisedId ?: "WS-$suffix"
-                notifyListeners(
-                    "onBlePeerDiscovered",
-                    JSObject()
-                        .put("participantId", participantId)
-                        .put("address", addr)
-                        .put("rssi", result.rssi)
-                )
+                handleScanResult(result, usingUnfilteredFallback)
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>?) {
+                results?.forEach { handleScanResult(it, usingUnfilteredFallback) }
             }
 
             override fun onScanFailed(errorCode: Int) {
+                if (errorCode == SCAN_FAILED_FEATURE_UNSUPPORTED && !usingUnfilteredFallback) {
+                    usingUnfilteredFallback = true
+                    try {
+                        scanner.stopScan(this)
+                        scanner.startScan(null, settings, this)
+                        return
+                    } catch (_: Exception) {}
+                }
                 notifyListeners("onBleScanError", JSObject().put("code", errorCode))
             }
         }
@@ -1746,9 +1811,40 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         stopBleAdvertisingInternal()
         val serviceUuid = UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53")
         val charUuid = UUID.fromString("6b8e5f11-4d3a-4e12-9f50-574f4d454e53")
+        val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         try {
             val gattServer = bm.openGattServer(context, object : BluetoothGattServerCallback() {
+                override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        subscribedBleClients.remove(device.address)
+                    }
+                }
+
+                override fun onDescriptorWriteRequest(
+                    device: BluetoothDevice,
+                    requestId: Int,
+                    descriptor: BluetoothGattDescriptor,
+                    preparedWrite: Boolean,
+                    responseNeeded: Boolean,
+                    offset: Int,
+                    value: ByteArray?
+                ) {
+                    if (descriptor.uuid == cccdUuid) {
+                        val enabled = value != null && value.isNotEmpty() && value[0].toInt() != 0
+                        if (enabled) {
+                            subscribedBleClients[device.address] = device
+                        } else {
+                            subscribedBleClients.remove(device.address)
+                        }
+                        if (responseNeeded) {
+                            bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                        }
+                    } else if (responseNeeded) {
+                        bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
+                    }
+                }
+
                 override fun onCharacteristicWriteRequest(
                     device: BluetoothDevice,
                     requestId: Int,
@@ -1796,6 +1892,24 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                                         .put("receivedAt", System.currentTimeMillis())
                                 )
                             }
+                            val ackId = try {
+                                org.json.JSONObject(assembledPayload).optString("alertId", "ok")
+                            } catch (_: Exception) { "ok" }
+                            val ackBytes = "ACK|$ackId".toByteArray(Charsets.UTF_8)
+                            val srv = bleGattServer
+                            val ch = bleGattChar
+                            if (srv != null && ch != null) {
+                                try {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        srv.notifyCharacteristicChanged(device, ch, false, ackBytes)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        ch.value = ackBytes
+                                        @Suppress("DEPRECATION")
+                                        srv.notifyCharacteristicChanged(device, ch, false)
+                                    }
+                                } catch (_: Exception) {}
+                            }
                         }
                         if (responseNeeded) {
                             bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
@@ -1809,11 +1923,17 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
                 val charac = BluetoothGattCharacteristic(
                     charUuid,
-                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                    BluetoothGattCharacteristic.PERMISSION_WRITE
+                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE or BluetoothGattCharacteristic.PERMISSION_READ
                 )
+                val cccd = BluetoothGattDescriptor(
+                    cccdUuid,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+                charac.addDescriptor(cccd)
                 service.addCharacteristic(charac)
                 gattServer.addService(service)
+                bleGattChar = charac
                 bleGattServer = gattServer
             }
 
@@ -1822,7 +1942,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
                 .setConnectable(true)
                 .build()
-            val rawPid = (call.getString("participantId") ?: "WS-PEER").take(8).toByteArray(Charsets.UTF_8)
+            val rawPid = (call.getString("participantId") ?: "WS-PEER").take(11).toByteArray(Charsets.UTF_8)
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(serviceUuid))
@@ -1831,13 +1951,24 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .setIncludeDeviceName(false)
                 .addServiceData(ParcelUuid(serviceUuid), rawPid)
                 .build()
+            val advResolved = java.util.concurrent.atomic.AtomicBoolean(false)
             val advCb = object : AdvertiseCallback() {
                 override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-                    call.resolve(JSObject().put("advertising", true).put("status", "active"))
+                    if (advResolved.compareAndSet(false, true)) {
+                        call.resolve(JSObject().put("advertising", true).put("status", "active"))
+                    }
                 }
 
                 override fun onStartFailure(errorCode: Int) {
-                    call.resolve(JSObject().put("advertising", false).put("status", "error").put("error", "advertise_error_$errorCode"))
+                    if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE) {
+                        try {
+                            advertiser.startAdvertising(settings, data, this)
+                            return
+                        } catch (_: Exception) {}
+                    }
+                    if (advResolved.compareAndSet(false, true)) {
+                        call.resolve(JSObject().put("advertising", false).put("status", "error").put("error", "advertise_error_$errorCode"))
+                    }
                 }
             }
             bleAdvertiser = advertiser
@@ -1864,6 +1995,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         }
         bleAdvertiseCallback = null
         bleAdvertiser = null
+        subscribedBleClients.clear()
+        bleGattChar = null
         try { bleGattServer?.close() } catch (_: Exception) {}
         bleGattServer = null
     }
@@ -1904,10 +2037,12 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
         val serviceUuid = UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53")
         val charUuid = UUID.fromString("6b8e5f11-4d3a-4e12-9f50-574f4d454e53")
+        val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
         fun finishOnce(obj: JSObject, gatt: BluetoothGatt? = null) {
             if (resolved.compareAndSet(false, true)) {
                 try { gatt?.disconnect() } catch (_: Exception) {}
+                try { gatt?.close() } catch (_: Exception) {}
                 call.resolve(obj)
             }
         }
@@ -1917,6 +2052,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             var chunks: List<ByteArray> = emptyList()
             var chunkIndex = 0
             var targetChar: BluetoothGattCharacteristic? = null
+            var writesCompleted = false
+            var ackWaitRunnable: Runnable? = null
 
             fun writeNextChunk(gatt: BluetoothGatt): Boolean {
                 val ch = targetChar ?: return false
@@ -1932,6 +2069,15 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 }
             }
 
+            fun startChunkWrites(gatt: BluetoothGatt) {
+                val maxChunkPayload = (negotiatedMtu - 3).coerceAtLeast(20)
+                chunks = chunkPayloadForBle(payload, maxChunkPayload)
+                chunkIndex = 0
+                if (!writeNextChunk(gatt)) {
+                    finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"), gatt)
+                }
+            }
+
             try {
                 val gattRef = dev.connectGatt(context, false, object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -1940,11 +2086,23 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                                 gatt.discoverServices()
                             }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            ackWaitRunnable?.let { mainHandler.removeCallbacks(it) }
                             gatt.close()
                             if (status == 133 && attempt == 0 && !resolved.get()) {
                                 mainHandler.postDelayed({ attemptGattSend(1) }, 350L)
+                            } else if (writesCompleted) {
+                                finishOnce(
+                                    JSObject()
+                                        .put("sent", true)
+                                        .put("status", "received")
+                                        .put("ack", false)
+                                        .put("receivedByPeerApp", false)
+                                        .put("chunks", chunks.size)
+                                        .put("mtu", negotiatedMtu),
+                                    gatt
+                                )
                             } else {
-                                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"))
+                                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"), gatt)
                             }
                         }
                     }
@@ -1967,12 +2125,31 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                             return
                         }
                         targetChar = characteristic
-                        val maxChunkPayload = (negotiatedMtu - 3).coerceAtLeast(20)
-                        chunks = chunkPayloadForBle(payload, maxChunkPayload)
-                        chunkIndex = 0
-                        if (!writeNextChunk(gatt)) {
-                            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"), gatt)
+                        gatt.setCharacteristicNotification(characteristic, true)
+                        val cccd = characteristic.getDescriptor(cccdUuid)
+                        if (cccd != null) {
+                            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                            } else {
+                                @Suppress("DEPRECATION")
+                                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                                @Suppress("DEPRECATION")
+                                gatt.writeDescriptor(cccd)
+                            }
+                            if (!ok) {
+                                startChunkWrites(gatt)
+                            }
+                        } else {
+                            startChunkWrites(gatt)
                         }
+                    }
+
+                    override fun onDescriptorWrite(
+                        gatt: BluetoothGatt,
+                        descriptor: BluetoothGattDescriptor,
+                        status: Int
+                    ) {
+                        startChunkWrites(gatt)
                     }
 
                     override fun onCharacteristicWrite(
@@ -1994,21 +2171,62 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                             }
                             return
                         }
-                        finishOnce(
-                            JSObject()
-                                .put("sent", true)
-                                .put("status", "delivered_to_device")
-                                .put("ack", true)
-                                .put("chunks", chunks.size)
-                                .put("mtu", negotiatedMtu),
-                            gatt
-                        )
+                        writesCompleted = true
+                        // Wait briefly for peer app-level ACK notification; if none arrives, report "received" (GATT write only)
+                        val waitRun = Runnable {
+                            finishOnce(
+                                JSObject()
+                                    .put("sent", true)
+                                    .put("status", "received")
+                                    .put("ack", false)
+                                    .put("receivedByPeerApp", false)
+                                    .put("chunks", chunks.size)
+                                    .put("mtu", negotiatedMtu),
+                                gatt
+                            )
+                        }
+                        ackWaitRunnable = waitRun
+                        mainHandler.postDelayed(waitRun, 2_500L)
+                    }
+
+                    @Suppress("DEPRECATION")
+                    override fun onCharacteristicChanged(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic
+                    ) {
+                        val value = characteristic.value ?: return
+                        handleCharacteristicAck(gatt, value)
+                    }
+
+                    override fun onCharacteristicChanged(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        value: ByteArray
+                    ) {
+                        handleCharacteristicAck(gatt, value)
+                    }
+
+                    private fun handleCharacteristicAck(gatt: BluetoothGatt, value: ByteArray) {
+                        val msg = String(value, Charsets.UTF_8)
+                        if (msg.startsWith("ACK|")) {
+                            ackWaitRunnable?.let { mainHandler.removeCallbacks(it) }
+                            finishOnce(
+                                JSObject()
+                                    .put("sent", true)
+                                    .put("status", "acknowledged")
+                                    .put("ack", true)
+                                    .put("receivedByPeerApp", true)
+                                    .put("chunks", chunks.size)
+                                    .put("mtu", negotiatedMtu),
+                                gatt
+                            )
+                        }
                     }
                 }, BluetoothDevice.TRANSPORT_LE)
                 if (attempt == 0) {
                     mainHandler.postDelayed({
                         finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_timeout"), gattRef)
-                    }, 10_000L)
+                    }, 12_000L)
                 }
             } catch (e: SecurityException) {
                 finishOnce(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
@@ -2054,33 +2272,36 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
         Thread {
             val ua = "SurakshakWomenSafety/1.0 (Android; emergency-nearby)"
-            val query = "[out:json][timeout:12];(" +
-                "node[\"amenity\"~\"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$\"](around:$radiusMeters,$lat,$lng);" +
+            val fullQuery = "[out:json][timeout:22];(" +
+                "node[\"amenity\"~\"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$\"](around:$radiusMeters,$lat,$lng);" +
                 "way[\"amenity\"~\"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$\"](around:$radiusMeters,$lat,$lng);" +
-                "node[\"shop\"](around:$radiusMeters,$lat,$lng);" +
-                "way[\"shop\"](around:$radiusMeters,$lat,$lng);" +
+                "node[\"shop\"~\"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$\"](around:$radiusMeters,$lat,$lng);" +
+                "way[\"shop\"~\"^(supermarket|convenience|bakery|department_store|mall)$\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng);" +
+                "node[\"public_transport\"~\"^(platform|station)$\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"railway\"~\"^(station|subway_entrance)$\"](around:$radiusMeters,$lat,$lng);" +
-                ");out center 200;"
+                "node[\"emergency\"=\"ambulance_station\"](around:$radiusMeters,$lat,$lng);" +
+                ");out center 300;"
 
             val overpassMirrors = listOf(
-                "https://overpass.kumi.systems/api/interpreter",
-                "https://overpass.private.coffee/api/interpreter",
-                "https://overpass-api.de/api/interpreter"
+                "https://lz4.overpass-api.de/api/interpreter",
+                "https://z.overpass-api.de/api/interpreter",
+                "https://overpass-api.de/api/interpreter",
+                "https://overpass.private.coffee/api/interpreter"
             )
             var lastStatus = 0
-            for (endpoint in overpassMirrors) {
+            fun queryOverpass(endpoint: String, q: String): org.json.JSONArray? {
+                val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10000
+                    readTimeout = 45000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                    setRequestProperty("User-Agent", ua)
+                    setRequestProperty("Accept", "application/json")
+                }
                 try {
-                    val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 7000
-                        readTimeout = 10000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
-                        setRequestProperty("User-Agent", ua)
-                        setRequestProperty("Accept", "application/json")
-                    }
-                    val body = "data=${java.net.URLEncoder.encode(query, "UTF-8")}"
+                    val body = "data=${java.net.URLEncoder.encode(q, "UTF-8")}"
                     conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                     lastStatus = conn.responseCode
                     if (lastStatus == 200) {
@@ -2089,141 +2310,60 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                             val json = org.json.JSONObject(text)
                             val elements = json.optJSONArray("elements")
                             if (!json.has("error") && elements != null && elements.length() > 0) {
-                                call.resolve(
-                                    JSObject()
-                                        .put("source", "overpass")
-                                        .put("rawJson", text)
-                                )
-                                return@Thread
+                                return elements
                             }
                         }
                     }
+                } finally {
                     conn.disconnect()
+                }
+                return null
+            }
+
+            for (endpoint in overpassMirrors) {
+                try {
+                    val elements = queryOverpass(endpoint, fullQuery)
+                    if (elements != null && elements.length() > 0) {
+                        val wrapper = org.json.JSONObject().put("elements", elements)
+                        call.resolve(
+                            JSObject()
+                                .put("source", "overpass")
+                                .put("rawJson", wrapper.toString())
+                        )
+                        return@Thread
+                    }
                 } catch (_: Exception) {
                     // try next Overpass mirror
                 }
             }
 
-            // Nominatim fallback with real User-Agent (HTTP 200 verified)
-            val delta = (radiusMeters / 111000.0).coerceIn(0.03, 0.18)
-            val viewbox = "${lng - delta},${lat + delta},${lng + delta},${lat - delta}"
-            val categories = listOf(
-                "police" to "police",
-                "hospital" to "hospital",
-                "clinic" to "clinic",
-                "pharmacy" to "pharmacy",
-                "grocery" to "grocery",
-                "shop" to "shop",
-                "bakery" to "bakery",
-                "restaurant" to "restaurant",
-                "petrol" to "petrol_station",
-                "bus stop" to "public_transport",
-                "fire station" to "fire_station"
+            // Batched Overpass fallback (smaller emergency + essential queries if full query timed out)
+            val batchQueries = listOf(
+                "[out:json][timeout:15];(node[\"amenity\"~\"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility)$\"](around:$radiusMeters,$lat,$lng);way[\"amenity\"~\"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$\"](around:$radiusMeters,$lat,$lng);node[\"emergency\"=\"ambulance_station\"](around:$radiusMeters,$lat,$lng););out center 150;",
+                "[out:json][timeout:15];(node[\"shop\"~\"^(supermarket|convenience|grocery|bakery|chemist|department_store|mall)$\"](around:$radiusMeters,$lat,$lng);node[\"amenity\"~\"^(restaurant|cafe|fast_food|fuel|bus_station)$\"](around:$radiusMeters,$lat,$lng);node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng););out center 150;"
             )
-            val places = JSArray()
-            val seen = mutableSetOf<String>()
-            for ((qTerm, cat) in categories) {
-                try {
-                    val u = "https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=${java.net.URLEncoder.encode(viewbox, "UTF-8")}&q=${java.net.URLEncoder.encode(qTerm, "UTF-8")}"
-                    val conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                        setRequestProperty("User-Agent", ua)
-                        setRequestProperty("Accept", "application/json")
-                    }
-                    lastStatus = conn.responseCode
-                    if (lastStatus == 200) {
-                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
-                        if (text.startsWith("[")) {
-                            val arr = org.json.JSONArray(text)
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                val pLat = item.optString("lat").toDoubleOrNull() ?: continue
-                                val pLng = item.optString("lon").toDoubleOrNull() ?: continue
-                                val disp = item.optString("display_name", "")
-                                val parts = disp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                                val name = parts.firstOrNull() ?: qTerm
-                                val dedupe = "$cat:${name.lowercase()}:${"%.4f".format(pLat)}:${"%.4f".format(pLng)}"
-                                if (!seen.add(dedupe)) continue
-                                val addr = if (parts.size > 1) parts.drop(1).take(3).joinToString(", ") else "OpenStreetMap verified area"
-                                places.put(
-                                    JSObject()
-                                        .put("id", "nom_${cat}_${item.optLong("place_id", i.toLong())}")
-                                        .put("name", name)
-                                        .put("address", addr)
-                                        .put("latitude", pLat)
-                                        .put("longitude", pLng)
-                                        .put("category", cat)
-                                        .put("source", "openstreetmap")
-                                )
+            val mergedElements = org.json.JSONArray()
+            for (bq in batchQueries) {
+                for (endpoint in overpassMirrors) {
+                    try {
+                        val batchEls = queryOverpass(endpoint, bq)
+                        if (batchEls != null && batchEls.length() > 0) {
+                            for (i in 0 until batchEls.length()) {
+                                mergedElements.put(batchEls.get(i))
                             }
+                            break
                         }
+                    } catch (_: Exception) {
                     }
-                    conn.disconnect()
-                } catch (_: Exception) {
-                    // continue with remaining categories
                 }
             }
-
-            if (places.length() > 0) {
-                call.resolve(JSObject().put("source", "nominatim").put("places", places))
-                return@Thread
-            }
-
-            // Photon OSM fallback
-            for ((qTerm, cat) in listOf("hospital" to "hospital", "police" to "police", "pharmacy" to "pharmacy", "supermarket" to "grocery", "restaurant" to "restaurant")) {
-                try {
-                    val u = "https://photon.komoot.io/api/?q=${java.net.URLEncoder.encode(qTerm, "UTF-8")}&lat=$lat&lon=$lng&limit=6"
-                    val conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                        setRequestProperty("User-Agent", ua)
-                        setRequestProperty("Accept", "application/json")
-                    }
-                    lastStatus = conn.responseCode
-                    if (lastStatus == 200) {
-                        val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
-                        if (text.startsWith("{")) {
-                            val features = org.json.JSONObject(text).optJSONArray("features")
-                            if (features != null) {
-                                for (i in 0 until features.length()) {
-                                    val feat = features.optJSONObject(i) ?: continue
-                                    val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
-                                    val pLng = coords.optDouble(0, Double.NaN)
-                                    val pLat = coords.optDouble(1, Double.NaN)
-                                    if (pLat.isNaN() || pLng.isNaN()) continue
-                                    val props = feat.optJSONObject("properties")
-                                    val name = props?.optString("name")?.takeIf { it.isNotBlank() } ?: qTerm
-                                    val dedupe = "$cat:${name.lowercase()}:${"%.4f".format(pLat)}:${"%.4f".format(pLng)}"
-                                    if (!seen.add(dedupe)) continue
-                                    val addrParts = listOfNotNull(
-                                        props?.optString("street")?.takeIf { it.isNotBlank() },
-                                        props?.optString("district")?.takeIf { it.isNotBlank() },
-                                        props?.optString("city")?.takeIf { it.isNotBlank() }
-                                    )
-                                    places.put(
-                                        JSObject()
-                                            .put("id", "photon_${cat}_${props?.optLong("osm_id", i.toLong()) ?: i.toLong()}")
-                                            .put("name", name)
-                                            .put("address", if (addrParts.isNotEmpty()) addrParts.joinToString(", ") else "OpenStreetMap area")
-                                            .put("latitude", pLat)
-                                            .put("longitude", pLng)
-                                            .put("category", cat)
-                                            .put("source", "openstreetmap")
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    conn.disconnect()
-                } catch (_: Exception) {
-                }
-            }
-
-            if (places.length() > 0) {
-                call.resolve(JSObject().put("source", "photon").put("places", places))
+            if (mergedElements.length() > 0) {
+                val wrapper = org.json.JSONObject().put("elements", mergedElements)
+                call.resolve(
+                    JSObject()
+                        .put("source", "overpass_batched")
+                        .put("rawJson", wrapper.toString())
+                )
                 return@Thread
             }
 

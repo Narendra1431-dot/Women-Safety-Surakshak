@@ -3,13 +3,14 @@ import type { GpsStatus, HelpCategory, LocationData, LocationSource, NearbyPlace
 import { getDistanceKm } from '@/utils/location.utils';
 
 const OVERPASS_ENDPOINTS = [
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
   'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ] as const;
 const NEARBY_CLIENT_CACHE = new Map<string, { expiresAt: number; places: NearbyPlace[] }>();
 const NEARBY_SEARCH_RADIUS_METERS = 10000;
-const NEARBY_TIMEOUT_MS = 25_000;
+const NEARBY_TIMEOUT_MS = 50_000;
 
 interface OverpassElement {
   id: number;
@@ -276,6 +277,7 @@ function inferCategory(
       }
       return 'hospital';
     case 'clinic':
+    case 'doctors':
       return 'clinic';
     case 'fire_station':
       return 'fire_station';
@@ -341,14 +343,26 @@ export async function fetchRealNearbyHelpPlaces(
   externalSignal?: AbortSignal,
   radiusMeters = NEARBY_SEARCH_RADIUS_METERS,
 ): Promise<NearbyPlace[]> {
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    throw new Error('Invalid GPS coordinates for nearby help.');
+  }
+
+  const safeRadius = Math.max(1000, Math.min(25000, Math.round(radiusMeters)));
   const isTestEnv = typeof process !== 'undefined' && Boolean(process.env?.VITEST);
-  const cacheKey = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${radiusMeters}`;
+  const cacheKey = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${safeRadius}`;
   const cached = !isTestEnv ? NEARBY_CLIENT_CACHE.get(cacheKey) : undefined;
   if (cached && cached.expiresAt > Date.now()) {
     return cached.places;
   }
 
-  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${latitude},${longitude});node["shop"](around:${radiusMeters},${latitude},${longitude});way["shop"](around:${radiusMeters},${latitude},${longitude});node["highway"="bus_stop"](around:${radiusMeters},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 250;`;
+  const query = `[out:json][timeout:20];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${safeRadius},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${safeRadius},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$"](around:${safeRadius},${latitude},${longitude});way["shop"~"^(supermarket|convenience|bakery|department_store|mall)$"](around:${safeRadius},${latitude},${longitude});node["highway"="bus_stop"](around:${safeRadius},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${safeRadius},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${safeRadius},${latitude},${longitude});node["emergency"="ambulance_station"](around:${safeRadius},${latitude},${longitude}););out center 300;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);

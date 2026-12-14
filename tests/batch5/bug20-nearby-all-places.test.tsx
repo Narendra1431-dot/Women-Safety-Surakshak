@@ -210,12 +210,12 @@ describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
       if (u.startsWith('/api/nearby-help')) {
         return new Response('Bad Gateway', { status: 502 });
       }
-      if (u.includes('overpass.kumi.systems')) {
-        overpassCalls.push('kumi');
+      if (u.includes('lz4.overpass-api.de')) {
+        overpassCalls.push('lz4');
         return new Response(JSON.stringify({ error: 'rate limited' }), { status: 200 });
       }
-      if (u.includes('overpass.private.coffee')) {
-        overpassCalls.push('private.coffee');
+      if (u.includes('z.overpass-api.de')) {
+        overpassCalls.push('z');
         return new Response(
           JSON.stringify({
             elements: [
@@ -236,7 +236,57 @@ describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const places = await fetchRealNearbyHelpPlaces(17.385, 78.486);
-    expect(overpassCalls).toEqual(['kumi', 'private.coffee']);
+    expect(overpassCalls).toEqual(['lz4', 'z']);
     expect(places.some((p) => p.name === 'Town Police Station' && p.category === 'police')).toBe(true);
+  });
+
+  it('parses ALL nearby categories from Overpass (hospitals, clinics/doctors, pharmacies, groceries, bakeries, restaurants, fuel, transport) and rejects invalid GPS', async () => {
+    await expect(fetchRealNearbyHelpPlaces(Number.NaN, 78.486)).rejects.toThrow(/Invalid GPS coordinates/i);
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/nearby-help')) {
+        return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (String(url).includes('lz4.overpass-api.de')) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              { id: 1, type: 'node', lat: 17.386, lon: 78.486, tags: { amenity: 'police', name: 'Central Police Station' } },
+              { id: 2, type: 'node', lat: 17.387, lon: 78.486, tags: { amenity: 'hospital', name: 'Metro Hospital' } },
+              { id: 3, type: 'node', lat: 17.388, lon: 78.486, tags: { amenity: 'doctors', name: 'Dr. Rao Clinic' } },
+              { id: 4, type: 'node', lat: 17.389, lon: 78.486, tags: { amenity: 'pharmacy', name: 'MedPlus Pharmacy' } },
+              { id: 5, type: 'node', lat: 17.390, lon: 78.486, tags: { amenity: 'fire_station', name: 'Fire Station 1' } },
+              { id: 6, type: 'node', lat: 17.391, lon: 78.486, tags: { shop: 'supermarket', name: 'Fresh Mart' } },
+              { id: 7, type: 'node', lat: 17.392, lon: 78.486, tags: { shop: 'bakery', name: 'Royal Bakery' } },
+              { id: 8, type: 'node', lat: 17.393, lon: 78.486, tags: { amenity: 'restaurant', name: 'Spice Garden' } },
+              { id: 9, type: 'node', lat: 17.394, lon: 78.486, tags: { amenity: 'fuel', name: 'HP Petrol Pump' } },
+              { id: 10, type: 'node', lat: 17.395, lon: 78.486, tags: { highway: 'bus_stop', name: 'Main Bus Stop' } },
+              { id: 11, type: 'node', lat: 17.396, lon: 78.486, tags: { amenity: 'social_facility', name: 'Sakhi Women Help Centre' } },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const places = await fetchRealNearbyHelpPlaces(17.385, 78.486);
+    const categories = new Set(places.map((p) => p.category));
+    expect(categories).toEqual(
+      new Set([
+        'police',
+        'hospital',
+        'clinic',
+        'pharmacy',
+        'fire_station',
+        'grocery',
+        'bakery',
+        'restaurant',
+        'petrol_station',
+        'public_transport',
+        'women_help_centre',
+      ]),
+    );
   });
 });

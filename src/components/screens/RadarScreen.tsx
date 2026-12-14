@@ -5,6 +5,7 @@ import { EmergencyAlertButton } from '@/components/radar/EmergencyAlertButton';
 import { NearbyParticipants } from '@/components/radar/NearbyParticipants';
 import { RadarDisplay } from '@/components/radar/RadarDisplay';
 import { RadarStatus } from '@/components/radar/RadarStatus';
+import { isAndroidNativeApp } from '@/services/android/surakshak-native';
 import { requestFreshLocation } from '@/services/location.service';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
@@ -39,6 +40,7 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
   const alertHistory = useRadarStore((s) => s.alertHistory);
   const receivedAlerts = useRadarStore((s) => s.receivedAlerts);
   const bleDeliveryNote = useRadarStore((s) => s.bleDeliveryNote);
+  const peerDeliveryStates = useRadarStore((s) => s.peerDeliveryStates);
   const lastError = useRadarStore((s) => s.lastError);
   const customMessage = useRadarStore((s) => s.customMessage);
 
@@ -129,10 +131,12 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
         </button>
       </header>
 
-      <div className="flex items-start gap-2 rounded-2xl border border-indigo-500/25 bg-indigo-500/10 px-3.5 py-2.5 text-xs text-ink dark:text-off-white">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
-        <span>{t('radar.browserNotice')}</span>
-      </div>
+      {!isAndroidNativeApp() && (
+        <div className="flex items-start gap-2 rounded-2xl border border-indigo-500/25 bg-indigo-500/10 px-3.5 py-2.5 text-xs text-ink dark:text-off-white">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
+          <span>{t('radar.browserNotice')}</span>
+        </div>
+      )}
 
       {/* CONNECTIVITY + COUNTS */}
       <RadarStatus
@@ -390,6 +394,7 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
         onRequestConnection={requestPeerConnection}
         onRespondConnection={respondPeerConnection}
         bleDeliveryNote={bleDeliveryNote}
+        peerDeliveryStates={peerDeliveryStates}
         onSendDirectAlert={(participantId) =>
           void sendDirectPeerAlert({
             participantId,

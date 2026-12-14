@@ -163,7 +163,11 @@ export interface SurakshakNativePluginInterface {
     enabled: boolean;
     permissionGranted: boolean;
     advertisePermissionGranted?: boolean;
+    scannerAvailable?: boolean;
     blePeripheralSupported?: boolean;
+    multipleAdvSupported?: boolean;
+    locationPermissionGranted?: boolean;
+    locationServicesEnabled?: boolean;
   }>;
   requestBluetoothPermission(): Promise<{ granted: boolean }>;
   startBleRadarScan(): Promise<{ started: boolean; status: string; error?: string }>;
@@ -178,6 +182,7 @@ export interface SurakshakNativePluginInterface {
     sent: boolean;
     status: string;
     ack?: boolean;
+    receivedByPeerApp?: boolean;
     chunks?: number;
     mtu?: number;
     error?: string;
@@ -237,6 +242,10 @@ export interface SurakshakNativePluginInterface {
       code?: number;
       extra?: number;
     }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBluetoothStateChanged',
+    listenerFunc: (data: { supported: boolean; enabled: boolean }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBlePeerDiscovered',

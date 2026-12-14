@@ -63,8 +63,10 @@ interface OverpassElement {
 const PORT = 3000;
 const PLACES_ENDPOINT = 'https://places.googleapis.com/v1/places:searchNearby';
 const OVERPASS_ENDPOINTS = [
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ] as const;
 const DEFAULT_SEARCH_RADIUS_METERS = 10000.0;
 
@@ -99,6 +101,7 @@ function mapCategory(
       }
       return 'hospital';
     case 'clinic':
+    case 'doctors':
       return 'clinic';
     case 'fire_station':
       return 'fire_station';
@@ -231,12 +234,12 @@ async function fetchFromOverpass(
   lng: number,
   radiusMeters = DEFAULT_SEARCH_RADIUS_METERS,
 ): Promise<NearbyPlaceDto[]> {
-  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${lat},${lng});node["shop"](around:${radiusMeters},${lat},${lng});way["shop"](around:${radiusMeters},${lat},${lng});node["highway"="bus_stop"](around:${radiusMeters},${lat},${lng});node["public_transport"~"^(platform|station)$"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 250;`;
+  const query = `[out:json][timeout:20];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${lat},${lng});node["shop"~"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$"](around:${radiusMeters},${lat},${lng});way["shop"~"^(supermarket|convenience|bakery|department_store|mall)$"](around:${radiusMeters},${lat},${lng});node["highway"="bus_stop"](around:${radiusMeters},${lat},${lng});node["public_transport"~"^(platform|station)$"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 300;`;
 
   let lastError: Error | null = null;
   for (const endpoint of OVERPASS_ENDPOINTS) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10_000);
+    const timeoutId = setTimeout(() => controller.abort(), 35_000);
 
     try {
       const response = await fetch(endpoint, {

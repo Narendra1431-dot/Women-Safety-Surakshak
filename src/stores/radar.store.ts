@@ -51,6 +51,15 @@ function saveStoredAlertHistory(history: MeshEmergencyRecord[]): void {
   }
 }
 
+export type BlePeerDeliveryState =
+  | 'discovered'
+  | 'connecting'
+  | 'connected'
+  | 'sending'
+  | 'received'
+  | 'acknowledged'
+  | 'failed';
+
 export interface ReceivedBleAlert {
   id: string;
   fromAddress: string;
@@ -76,6 +85,8 @@ interface RadarState {
   alertHistory: MeshEmergencyRecord[];
   receivedAlerts: ReceivedBleAlert[];
   bleDeliveryNote: string | null;
+  blePeripheralSupported: boolean | null;
+  peerDeliveryStates: Record<string, BlePeerDeliveryState>;
   customMessage: string;
   lastError: string | null;
   lastAlertTapAt: number;
@@ -123,6 +134,8 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   alertHistory: loadStoredAlertHistory(),
   receivedAlerts: [],
   bleDeliveryNote: null,
+  blePeripheralSupported: null,
+  peerDeliveryStates: {},
   customMessage: DEFAULT_MESH_ALERT_MESSAGE,
   lastError: null,
   lastAlertTapAt: 0,
@@ -145,6 +158,25 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       }
       if (!bleListenerAttached) {
         bleListenerAttached = true;
+        void SurakshakNative.addListener('onBluetoothStateChanged', (ev) => {
+          if (!ev.enabled) {
+            set({
+              bluetoothStatus: 'disabled',
+              scanState: 'idle',
+              lastError: 'Bluetooth turned off. Enable Bluetooth on both phones to discover nearby Surakshak peers.',
+            });
+          } else {
+            set({
+              bluetoothStatus: 'ready',
+              lastError: null,
+            });
+          }
+        });
+        void SurakshakNative.addListener('onBleScanError', (ev) => {
+          set({
+            lastError: `BLE scan error (code ${ev.code}). Ensure Bluetooth & Location services are enabled.`,
+          });
+        });
         void SurakshakNative.addListener('onBlePeerDiscovered', (peer) => {
           blePeerAddresses.set(peer.participantId, peer.address);
           set((state) => {
@@ -170,6 +202,10 @@ export const useRadarStore = create<RadarState>((set, get) => ({
               };
             }
             return {
+              peerDeliveryStates: {
+                ...state.peerDeliveryStates,
+                [peer.participantId]: state.peerDeliveryStates[peer.participantId] ?? 'discovered',
+              },
               participants: [
                 ...state.participants,
                 {
@@ -261,6 +297,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       const advRes = await SurakshakNative.startBleAdvertising({ participantId: get().anonymousId }).catch(
         () => ({ advertising: false, status: 'error', error: 'advertise_failed' }),
       );
+      const peripheralSupported = postPermBt.blePeripheralSupported ?? advRes.advertising;
       set({
         bluetoothStatus: scanRes.started
           ? 'active'
@@ -268,7 +305,14 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         wifiAwareStatus: 'unsupported',
         internetConnected: isInternetOnline(),
         scanState: scanRes.started ? 'scanning' : 'idle',
-        lastError: scanRes.error ?? (!advRes.advertising && advRes.error ? `BLE advertising: ${advRes.error}` : null),
+        blePeripheralSupported: peripheralSupported,
+        lastError:
+          scanRes.error ??
+          (!peripheralSupported
+            ? 'Scanning active (this device does not support BLE peripheral advertising; it can still scan & send to nearby advertising phones).'
+            : !advRes.advertising && advRes.error
+              ? `BLE advertising: ${advRes.error}`
+              : null),
       });
       return;
     }
@@ -400,39 +444,50 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       }),
     );
 
-    set({
-      bleDeliveryNote: `Sending emergency message + location to ${participantId}...`,
-    });
+    set((state) => ({
+      bleDeliveryNote: `Connecting & sending emergency message + location to ${participantId}...`,
+      peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'sending' },
+    }));
 
     if (isAndroidNativeApp()) {
       const addr = blePeerAddresses.get(participantId);
       if (!addr) {
-        set({
+        set((state) => ({
           bleDeliveryNote: `Peer ${participantId} BLE address unavailable. Rescan Radar and try again.`,
-        });
+          peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'failed' },
+        }));
         return;
       }
       try {
         const res = await SurakshakNative.sendBleRadarPacket({ address: addr, payload });
-        if (res.sent) {
+        if (res.sent && res.ack) {
           get().receivePeerAck(alertId);
-          set({
-            bleDeliveryNote: `Delivered to ${participantId} device (${res.chunks ?? 1} packet(s), MTU ${res.mtu ?? 23}). Note: BLE write confirms device reception, not that a person read it.`,
-          });
+          set((state) => ({
+            bleDeliveryNote: `ACKNOWLEDGED by ${participantId} (${res.chunks ?? 1} packet(s), MTU ${res.mtu ?? 23}).`,
+            peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'acknowledged' },
+          }));
+        } else if (res.sent) {
+          set((state) => ({
+            bleDeliveryNote: `RECEIVED by ${participantId} GATT (${res.chunks ?? 1} packet(s), MTU ${res.mtu ?? 23}), awaiting app-level acknowledgement.`,
+            peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'received' },
+          }));
         } else {
-          set({
-            bleDeliveryNote: `Failed to send to ${participantId}: ${res.error ?? res.status}`,
-          });
+          set((state) => ({
+            bleDeliveryNote: `FAILED sending to ${participantId}: ${res.error ?? res.status}`,
+            peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'failed' },
+          }));
         }
       } catch (err) {
-        set({
-          bleDeliveryNote: `Failed to send to ${participantId}: ${err instanceof Error ? err.message : 'BLE error'}`,
-        });
+        set((state) => ({
+          bleDeliveryNote: `FAILED sending to ${participantId}: ${err instanceof Error ? err.message : 'BLE error'}`,
+          peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'failed' },
+        }));
       }
     } else {
-      set({
+      set((state) => ({
         bleDeliveryNote: `Browser mode: native Android BLE GATT required to transmit to ${participantId}.`,
-      });
+        peerDeliveryStates: { ...state.peerDeliveryStates, [participantId]: 'failed' },
+      }));
     }
 
     useAlertHistoryStore.getState().logAlert({

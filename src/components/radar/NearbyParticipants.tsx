@@ -1,6 +1,7 @@
 import { Bluetooth, Check, ShieldAlert, X } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import type { BlePeerDeliveryState } from '@/stores/radar.store';
 import type { RadarParticipant } from '@/types/radar.types';
 
 export interface NearbyParticipantsProps {
@@ -13,6 +14,7 @@ export interface NearbyParticipantsProps {
   onRespondConnection: (participantId: string, accepted: boolean) => void;
   onSendDirectAlert?: (participantId: string) => void;
   bleDeliveryNote?: string | null;
+  peerDeliveryStates?: Record<string, BlePeerDeliveryState>;
 }
 
 export function NearbyParticipants({
@@ -25,6 +27,7 @@ export function NearbyParticipants({
   onRespondConnection,
   onSendDirectAlert,
   bleDeliveryNote,
+  peerDeliveryStates,
 }: NearbyParticipantsProps): React.JSX.Element | null {
   const { t } = useTranslation();
 
@@ -106,18 +109,24 @@ export function NearbyParticipants({
                   </div>
                   <span
                     className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                      peer.connectionStatus === 'connected'
-                        ? 'bg-forest-green/15 text-forest-green'
-                        : peer.connectionStatus === 'declined'
+                      peerDeliveryStates?.[peer.participantId] === 'acknowledged'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : peerDeliveryStates?.[peer.participantId] === 'failed'
                           ? 'bg-error-red/15 text-error-red'
-                          : 'bg-saffron/15 text-saffron'
+                          : peer.connectionStatus === 'connected'
+                            ? 'bg-forest-green/15 text-forest-green'
+                            : peer.connectionStatus === 'declined'
+                              ? 'bg-error-red/15 text-error-red'
+                              : 'bg-saffron/15 text-saffron'
                     }`}
                   >
-                    {peer.connectionStatus === 'connected'
-                      ? t('radar.consentTrusted')
-                      : peer.connectionStatus === 'declined'
-                        ? t('radar.consentBlocked')
-                        : t('radar.consentPending')}
+                    {peerDeliveryStates?.[peer.participantId]
+                      ? peerDeliveryStates[peer.participantId]!.toUpperCase()
+                      : peer.connectionStatus === 'connected'
+                        ? t('radar.consentTrusted')
+                        : peer.connectionStatus === 'declined'
+                          ? t('radar.consentBlocked')
+                          : t('radar.consentPending')}
                   </span>
                 </div>
 
