@@ -214,13 +214,20 @@ export function HomeScreen({
     <div className="space-y-5 pb-6">
       {/* Header + Disguise Shortcut */}
       <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-ink dark:text-off-white">
-            {t('home.title')}
-          </h1>
-          <p className="text-xs font-medium text-stone dark:text-dark-text-secondary">
-            {t('home.tagline')}
-          </p>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="./surakshak-logo.png"
+            alt="Surakshak"
+            className="h-9 w-9 shrink-0 object-contain"
+          />
+          <div>
+            <h1 className="text-xl font-extrabold tracking-tight text-ink dark:text-off-white">
+              {t('home.title')}
+            </h1>
+            <p className="text-xs font-medium text-stone dark:text-dark-text-secondary">
+              {t('home.tagline')}
+            </p>
+          </div>
         </div>
         <button
           type="button"
