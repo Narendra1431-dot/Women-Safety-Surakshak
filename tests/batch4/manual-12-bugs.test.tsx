@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IncomingCallOverlay } from '@/components/features/emergency/FakeCallOverlays';
 import { MapScreen } from '@/components/screens/MapScreen';
@@ -60,10 +60,22 @@ describe('Manual 12 Bugs — Complete Automated Verification', () => {
     expect(s3.line).toBeNull();
   });
 
-  it('Bug 02 & 03: Fake Call female avatar syncs states and End Call cleans up audio idempotently', () => {
+  it('Bug 02 & 03: Fake Call female avatar syncs states and End Call cleans up audio idempotently', async () => {
     const cancelSpy = vi.fn();
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      text: string;
+      lang = 'en-IN';
+      rate = 1;
+      pitch = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    });
     vi.stubGlobal('speechSynthesis', {
-      speak: vi.fn(),
+      speak: vi.fn((u: { onstart?: () => void }) => u.onstart?.()),
       cancel: cancelSpy,
       getVoices: () => [],
     });
@@ -83,7 +95,9 @@ describe('Manual 12 Bugs — Complete Automated Verification', () => {
 
     fireEvent.click(screen.getByText('Answer'));
     expect(onAnswer).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('fakecall-avatar')).toHaveAttribute('data-avatar-state', 'SPEAKING');
+    await waitFor(() => {
+      expect(screen.getByTestId('fakecall-avatar')).toHaveAttribute('data-avatar-state', 'SPEAKING');
+    });
 
     fireEvent.click(screen.getByLabelText('End Call'));
     expect(onDecline).toHaveBeenCalledTimes(1);

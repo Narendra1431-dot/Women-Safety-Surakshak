@@ -326,6 +326,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       const blePayload = JSON.stringify({
         type: 'SURAKSHAK_BLE_SOS',
         alertId,
+        incidentId: alertId,
         senderId: state.anonymousId,
         message: 'I am here. I need emergency help. Please contact me and help.',
         latitude: state.shareLocationEnabled ? latitude : null,

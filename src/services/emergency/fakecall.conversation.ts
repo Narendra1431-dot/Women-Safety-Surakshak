@@ -329,8 +329,12 @@ export async function speakFakeCallLine(
   language: FakeCallLanguage,
   muted: boolean,
   voiceProfile?: FakeCallVoiceProfile,
+  callbacks?: { onStart?: () => void; onEnd?: () => void },
 ): Promise<{ spoken: boolean; error?: string }> {
-  if (muted || sosAudioSuppressor.isSuppressed()) return { spoken: false };
+  if (muted || sosAudioSuppressor.isSuppressed()) {
+    callbacks?.onEnd?.();
+    return { spoken: false };
+  }
   if (isAndroidNativeApp()) {
     try {
       const res = await SurakshakNative.speakText({
@@ -339,8 +343,12 @@ export async function speakFakeCallLine(
         rate: voiceProfile?.rate ?? 0.98,
         queueMode: 'flush',
       });
+      if (!res.queued) {
+        callbacks?.onEnd?.();
+      }
       return { spoken: res.queued };
     } catch (err) {
+      callbacks?.onEnd?.();
       return { spoken: false, error: err instanceof Error ? err.message : 'TTS failed' };
     }
   }
@@ -358,12 +366,21 @@ export async function speakFakeCallLine(
               : 'en-IN';
       utter.rate = voiceProfile?.rate ?? 0.98;
       utter.pitch = voiceProfile?.pitch ?? 1.08;
+      utter.onstart = () => {
+        if (!sosAudioSuppressor.isSuppressed()) {
+          callbacks?.onStart?.();
+        }
+      };
+      utter.onend = () => callbacks?.onEnd?.();
+      utter.onerror = () => callbacks?.onEnd?.();
       window.speechSynthesis.speak(utter);
       return { spoken: true };
     } catch {
+      callbacks?.onEnd?.();
       return { spoken: false, error: 'Browser TTS unavailable' };
     }
   }
+  callbacks?.onEnd?.();
   return { spoken: false, error: 'TTS unavailable' };
 }
 

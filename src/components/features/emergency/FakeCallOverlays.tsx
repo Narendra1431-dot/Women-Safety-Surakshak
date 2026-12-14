@@ -26,6 +26,7 @@ import {
   speakFakeCallLine,
   stopFakeCallAudio,
 } from '@/services/emergency/fakecall.conversation';
+import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { formatSecondsAsClock } from '@/utils/date.utils';
 import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 
@@ -419,6 +420,50 @@ export function IncomingCallOverlay({
   }, [visible, callerName, language, clearTimers, cleanupListenersAndRec]);
 
   useEffect(() => {
+    if (!visible) return;
+    if (sosAudioSuppressor.isSuppressed()) {
+      endFakeCallSession();
+      return;
+    }
+    const unsub = sosAudioSuppressor.subscribe((suppressed) => {
+      if (suppressed) {
+        endFakeCallSession();
+      }
+    });
+    return () => unsub();
+  }, [visible, endFakeCallSession]);
+
+  useEffect(() => {
+    if (!visible || !answered || !isAndroidNativeApp()) return;
+    let active = true;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void SurakshakNative.addListener('onTtsState', (ev) => {
+      if (!active || !activeCallRef.current) return;
+      if (ev.state === 'speaking' && !isMuted && !sosAudioSuppressor.isSuppressed()) {
+        setAvatarState('SPEAKING');
+      } else if (ev.state === 'done' || ev.state === 'error') {
+        if (speakTimerRef.current !== null) {
+          window.clearTimeout(speakTimerRef.current);
+          speakTimerRef.current = null;
+        }
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+      }
+    }).then((h) => {
+      if (!active) {
+        void h.remove().catch(() => undefined);
+      } else {
+        handle = h;
+      }
+    });
+    return () => {
+      active = false;
+      if (handle) {
+        void handle.remove().catch(() => undefined);
+      }
+    };
+  }, [visible, answered, isMuted]);
+
+  useEffect(() => {
     if (!visible || !answered) return;
     const timer = window.setInterval(() => {
       setElapsed((prev) => prev + 1);
@@ -456,20 +501,43 @@ export function IncomingCallOverlay({
         },
       ]);
 
-      if (!isMuted) {
-        setAvatarState('SPEAKING');
-        const res = await speakFakeCallLine(line, nextContext.language, isMuted, voiceProfile);
+      if (!isMuted && !sosAudioSuppressor.isSuppressed()) {
+        const res = await speakFakeCallLine(
+          line,
+          nextContext.language,
+          isMuted,
+          voiceProfile,
+          {
+            onStart: () => {
+              if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+              setAvatarState('SPEAKING');
+            },
+            onEnd: () => {
+              if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+              if (speakTimerRef.current !== null) {
+                window.clearTimeout(speakTimerRef.current);
+                speakTimerRef.current = null;
+              }
+              setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+            },
+          },
+        );
         if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
-        if (!res.spoken && res.error) {
-          setStatusNote(`${res.error} (showing on-screen dialogue)`);
-        }
-        if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
-        speakTimerRef.current = window.setTimeout(() => {
-          if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+        if (res.spoken) {
+          setAvatarState('SPEAKING');
+          if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
+          speakTimerRef.current = window.setTimeout(() => {
+            if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+            setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+          }, 4500);
+        } else {
           setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
-        }, 2000);
+          if (res.error) {
+            setStatusNote(`${res.error} (showing on-screen dialogue)`);
+          }
+        }
       } else {
-        setAvatarState('MUTED');
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
       }
 
       // Automatically activate speech recognition after caller finishes speaking

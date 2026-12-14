@@ -1078,9 +1078,15 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
             }
+            val recognitionLocale = when {
+                lang.startsWith("te") -> "te-IN"
+                lang.startsWith("hi") -> "hi-IN"
+                lang.startsWith("mr") -> "mr-IN"
+                else -> "en-IN"
+            }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.startsWith("te")) "te-IN" else "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
