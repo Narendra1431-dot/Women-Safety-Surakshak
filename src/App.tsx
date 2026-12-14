@@ -28,11 +28,13 @@ import { LiveLocationScreen, SafeJourneyScreen } from '@/components/screens/Trac
 import { APP_CONFIG } from '@/constants/config';
 import type { AppRoute } from '@/constants/routes';
 import { STORAGE_KEYS } from '@/constants/storage';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   buildCheckInEscalationMessage,
   shouldTriggerAutoEscalation,
 } from '@/services/checkin/checkin.engine';
 import { requestFreshLocation, watchLiveLocation } from '@/services/location.service';
+import { startWalkingMonitor } from '@/services/motion/walking.detector';
 import { sirenService } from '@/services/siren.service';
 import { useAuthStore } from '@/stores/auth.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
@@ -61,6 +63,8 @@ export default function App(): React.JSX.Element {
   const sosCountdown = useSOSStore((s) => s.countdown);
   const isSirenActive = useSOSStore((s) => s.isSirenActive);
   const setSosActive = useSOSStore((s) => s.setActive);
+  const registerTriggerTap = useSOSStore((s) => s.registerTriggerTap);
+  const executeDialerHandoffOnce = useSOSStore((s) => s.executeDialerHandoffOnce);
   const setSosCountdown = useSOSStore((s) => s.setCountdown);
   const setSosSending = useSOSStore((s) => s.setSending);
   const setLastOutcome = useSOSStore((s) => s.setLastOutcome);
@@ -87,18 +91,37 @@ export default function App(): React.JSX.Element {
   const respondToCheckIn = useSafetyStore((s) => s.respondToCheckIn);
   const recordCheckInEscalation = useSafetyStore((s) => s.recordCheckInEscalation);
   const updateCheckInEscalation = useSafetyStore((s) => s.updateCheckInEscalation);
+  const motionMonitoringEnabled = useSafetyStore((s) => s.motionMonitoringEnabled);
+  const reportMotionReading = useSafetyStore((s) => s.reportMotionReading);
 
   const isDisguiseEnabled = useDisguiseStore((s) => s.isEnabled);
   const isDisguiseUnlocked = useDisguiseStore((s) => s.isUnlockedThisSession);
   const setDisguiseEnabled = useDisguiseStore((s) => s.setEnabled);
 
-  const [route, setRoute] = useState<AppRoute>('home');
+  const [routeStack, setRouteStack] = useState<AppRoute[]>(['home']);
+  const route = routeStack[routeStack.length - 1] ?? 'home';
   const [tapCount, setTapCount] = useState(0);
   const tapResetTimerRef = useRef<number | null>(null);
+
+  const navigateTo = useCallback((nextRoute: AppRoute) => {
+    setRouteStack((prev) => {
+      const current = prev[prev.length - 1];
+      if (current === nextRoute) return prev;
+      return [...prev.slice(-15), nextRoute];
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setRouteStack((prev) => {
+      if (prev.length <= 1) return ['home'];
+      return prev.slice(0, -1);
+    });
+  }, []);
 
   const [fakeCallModalOpen, setFakeCallModalOpen] = useState(false);
   const [fakeCallActive, setFakeCallActive] = useState(false);
   const [fakeCallCaller, setFakeCallCaller] = useState('Maa');
+  const [fakeCallNumber, setFakeCallNumber] = useState('Simulated Safety Call');
   const fakeCallTimeoutRef = useRef<number | null>(null);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -307,6 +330,77 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
+  // Feature 1: Android hardware Back & swipe-back handler
+  useEffect(() => {
+    const handleHardwareBack = (): void => {
+      if (authModalOpen) {
+        setAuthModalOpen(false);
+        return;
+      }
+      if (fakeCallModalOpen) {
+        setFakeCallModalOpen(false);
+        return;
+      }
+      if (fakeCallActive) {
+        sirenService.stopRingtone();
+        setFakeCallActive(false);
+        return;
+      }
+      if (isDisguiseEnabled && !isDisguiseUnlocked) {
+        if (isAndroidNativeApp()) {
+          void SurakshakNative.moveTaskToBack();
+        }
+        return;
+      }
+      if (routeStack.length > 1) {
+        goBack();
+        return;
+      }
+      if (route !== 'home') {
+        navigateTo('home');
+        return;
+      }
+      if (isAndroidNativeApp()) {
+        void SurakshakNative.moveTaskToBack();
+      }
+    };
+
+    window.addEventListener('surakshakHardwareBack', handleHardwareBack);
+    return () => window.removeEventListener('surakshakHardwareBack', handleHardwareBack);
+  }, [
+    authModalOpen,
+    fakeCallActive,
+    fakeCallModalOpen,
+    goBack,
+    isDisguiseEnabled,
+    isDisguiseUnlocked,
+    navigateTo,
+    route,
+    routeStack.length,
+  ]);
+
+  // Feature 4: Real-time Walking Detection (active during Safe Check-In or when manually enabled)
+  useEffect(() => {
+    if (!checkInActive && !motionMonitoringEnabled) return;
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    void startWalkingMonitor((reading) => {
+      if (!cancelled) {
+        reportMotionReading(reading);
+      }
+    }).then((stopFn) => {
+      if (cancelled) {
+        stopFn();
+      } else {
+        cleanup = stopFn;
+      }
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [checkInActive, motionMonitoringEnabled, reportMotionReading]);
+
   // Auto-sync queued offline incident reports when internet returns
   useEffect(() => {
     const userId = womenSafetyUser?.userId ?? 'guest_user';
@@ -317,7 +411,7 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
-  const dispatchSOS = useCallback(() => {
+  const dispatchSOS = useCallback(async () => {
     const sosState = useSOSStore.getState();
     if (sosState.isSending) return;
     setSosSending(true);
@@ -327,6 +421,8 @@ export default function App(): React.JSX.Element {
       : 'GPS location unavailable (enable Location permission)';
     const personal = contacts.filter((c) => !c.isPredefined);
     const primaryContact = personal.find((c) => c.isPrimary) ?? personal[0];
+    const dialTarget = primaryContact?.phone || APP_CONFIG.CONFIGURED_SOS_CALL_NUMBER;
+    const dialerResult = await executeDialerHandoffOnce(dialTarget);
     const msg = buildSOSMessage(
       womenSafetyUser?.name || 'SURAKSHAK User',
       locUrl,
@@ -336,6 +432,7 @@ export default function App(): React.JSX.Element {
     );
 
     const triggerMethod = sosState.triggerMethod ?? 'button';
+    const incidentId = sosState.machine.incidentId ?? `SRK-SOS-${Date.now()}`;
     let smsRecordId: string | undefined;
     let smsStatus: 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
     let smsComposerUrl: string | undefined;
@@ -343,13 +440,16 @@ export default function App(): React.JSX.Element {
     if (personal.length === 0) {
       const rec = logSmsAlert('sos', [], [], locUrl, msg, {
         status: 'failed',
-        failureReason: 'No emergency contacts configured',
+        failureReason: 'No personal SMS contacts configured',
       });
       smsRecordId = rec.id;
       smsStatus = 'failed';
       setLastOutcome({
         sent: 0,
         failed: 0,
+        incidentId,
+        dialerStatus: dialerResult?.status,
+        dialerTarget: dialerResult?.target || dialTarget,
         smsStatus: 'failed',
         smsRecordId: rec.id,
         error: 'no_contacts',
@@ -370,10 +470,13 @@ export default function App(): React.JSX.Element {
       setLastOutcome({
         sent: personal.length,
         failed: 0,
+        incidentId,
+        dialerStatus: dialerResult?.status,
+        dialerTarget: dialerResult?.target || dialTarget,
         smsStatus,
         smsComposerUrl,
         primaryContactName: primaryContact?.name,
-        primaryContactPhone: primaryContact?.phone,
+        primaryContactPhone: primaryContact?.phone ?? dialTarget,
         smsRecordId: rec.id,
         error: null,
         message: msg,
@@ -382,10 +485,10 @@ export default function App(): React.JSX.Element {
 
     const sosEvent = addSosEvent({
       triggerMethod,
-      status: personal.length === 0 ? 'failed' : 'dispatched',
+      status: personal.length === 0 && !dialerResult?.opened ? 'failed' : 'dispatched',
       locationUrl: locUrl,
       gpsStatus,
-      primaryContactPhone: primaryContact?.phone,
+      primaryContactPhone: dialTarget,
       recipientCount: personal.length,
       smsStatus,
       smsRecordId,
@@ -420,6 +523,7 @@ export default function App(): React.JSX.Element {
     contacts,
     currentLocation,
     customSosTemplate,
+    executeDialerHandoffOnce,
     gpsStatus,
     i18n.language,
     logSmsAlert,
@@ -478,15 +582,21 @@ export default function App(): React.JSX.Element {
   );
 
   const handleSosTap = (): void => {
-    const nextCount = tapCount + 1;
+    const res = registerTriggerTap('button');
     if (tapResetTimerRef.current !== null) {
       window.clearTimeout(tapResetTimerRef.current);
     }
-    if (nextCount >= APP_CONFIG.SOS_TAP_COUNT) {
-      triggerSosWithGuard('button');
+    if (res.activated) {
+      setTapCount(0);
       return;
     }
-    setTapCount(nextCount);
+    if (!res.accepted) {
+      if (res.reason === 'cooldown_active' || res.reason === 'already_active') {
+        setLastOutcome({ sent: 0, failed: 0, error: 'duplicate_blocked' });
+      }
+      return;
+    }
+    setTapCount(res.count);
     tapResetTimerRef.current = window.setTimeout(() => {
       setTapCount(0);
     }, APP_CONFIG.SOS_TAP_WINDOW_MS);
@@ -502,8 +612,13 @@ export default function App(): React.JSX.Element {
     }
   };
 
-  const handleScheduleFakeCall = (callerName: string, delaySeconds: number): void => {
+  const handleScheduleFakeCall = (
+    callerName: string,
+    callerNumber: string,
+    delaySeconds: number,
+  ): void => {
     setFakeCallCaller(callerName);
+    setFakeCallNumber(callerNumber);
     if (fakeCallTimeoutRef.current !== null) {
       window.clearTimeout(fakeCallTimeoutRef.current);
     }
@@ -525,9 +640,13 @@ export default function App(): React.JSX.Element {
 
   // Show calculator disguise if manually opened or armed & locked
   if (route === 'calculator' || (isDisguiseEnabled && !isDisguiseUnlocked)) {
+    const canBackOut = !isDisguiseEnabled || isDisguiseUnlocked;
     return (
       <div className="min-h-screen bg-off-white px-4 py-8 dark:bg-near-black">
-        <CalculatorDisguiseScreen onUnlocked={() => setRoute('home')} />
+        <CalculatorDisguiseScreen
+          onUnlocked={() => (route === 'calculator' ? goBack() : navigateTo('home'))}
+          onBack={canBackOut ? goBack : undefined}
+        />
       </div>
     );
   }
@@ -559,38 +678,38 @@ export default function App(): React.JSX.Element {
             onRetryLastSos={dispatchSOS}
             onOpenFakeCall={() => setFakeCallModalOpen(true)}
             onToggleSiren={handleToggleSiren}
-            onNavigate={setRoute}
-            onOpenDisguise={() => setRoute('calculator')}
+            onNavigate={navigateTo}
+            onOpenDisguise={() => navigateTo('calculator')}
             onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
-        {route === 'map' && <MapScreen onOpenRadar={() => setRoute('radar')} />}
+        {route === 'map' && <MapScreen onOpenRadar={() => navigateTo('radar')} />}
         {route === 'nearby-help' && (
-          <MapScreen defaultOpenHelp onOpenRadar={() => setRoute('radar')} />
+          <MapScreen defaultOpenHelp onOpenRadar={() => navigateTo('radar')} />
         )}
-        {route === 'radar' && <RadarScreen onBack={() => setRoute('map')} />}
+        {route === 'radar' && <RadarScreen onBack={goBack} />}
         {route === 'community' && <CommunityScreen />}
         {route === 'info' && <InfoHubScreen />}
         {route === 'profile' && (
-          <ProfileScreen onNavigate={setRoute} onOpenAuth={() => setAuthModalOpen(true)} />
+          <ProfileScreen onNavigate={navigateTo} onOpenAuth={() => setAuthModalOpen(true)} />
         )}
         {route === 'emergency-contacts' && (
-          <EmergencyContactsScreen onBack={() => setRoute('home')} />
+          <EmergencyContactsScreen onBack={goBack} />
         )}
-        {route === 'live-location' && <LiveLocationScreen onBack={() => setRoute('home')} />}
-        {route === 'safe-journey' && <SafeJourneyScreen onBack={() => setRoute('home')} />}
-        {route === 'safe-checkin' && <SafeCheckinScreen onBack={() => setRoute('home')} />}
+        {route === 'live-location' && <LiveLocationScreen onBack={goBack} />}
+        {route === 'safe-journey' && <SafeJourneyScreen onBack={goBack} />}
+        {route === 'safe-checkin' && <SafeCheckinScreen onBack={goBack} />}
         {route === 'silent-recording' && (
-          <SilentRecordingScreen onBack={() => setRoute('home')} />
+          <SilentRecordingScreen onBack={goBack} />
         )}
-        {route === 'incident-report' && <IncidentReportScreen onBack={() => setRoute('home')} />}
+        {route === 'incident-report' && <IncidentReportScreen onBack={goBack} />}
         {route === 'sms-alert-history' && (
-          <SmsAlertHistoryScreen onBack={() => setRoute('profile')} />
+          <SmsAlertHistoryScreen onBack={goBack} />
         )}
         {route === 'settings' && (
           <SettingsScreen
-            onBack={() => setRoute('profile')}
-            onOpenDisguise={() => setRoute('calculator')}
+            onBack={goBack}
+            onOpenDisguise={() => navigateTo('calculator')}
           />
         )}
       </main>
@@ -611,7 +730,7 @@ export default function App(): React.JSX.Element {
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setRoute(tab.key)}
+                  onClick={() => navigateTo(tab.key)}
                   className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition cursor-pointer ${
                     selected
                       ? 'text-shakti-purple'
@@ -648,6 +767,7 @@ export default function App(): React.JSX.Element {
       <IncomingCallOverlay
         visible={fakeCallActive}
         callerName={fakeCallCaller}
+        callerNumber={fakeCallNumber}
         onAnswer={() => sirenService.stopRingtone()}
         onDecline={handleEndFakeCall}
       />

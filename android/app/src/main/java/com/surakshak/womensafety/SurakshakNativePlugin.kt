@@ -7,11 +7,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -22,6 +31,7 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import java.util.Locale
 
 @CapacitorPlugin(
     name = "SurakshakNative",
@@ -41,23 +51,93 @@ import com.getcapacitor.annotation.PermissionCallback
         Permission(
             alias = "bluetooth",
             strings = [Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT]
+        ),
+        Permission(
+            alias = "microphone",
+            strings = [Manifest.permission.RECORD_AUDIO]
         )
     ]
 )
-class SurakshakNativePlugin : Plugin() {
+class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var watchLocationManager: LocationManager? = null
+    private var watchListener: LocationListener? = null
+    private var motionDetector: SurakshakMotionDetector? = null
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
+
+    override fun load() {
+        super.load()
+        motionDetector = SurakshakMotionDetector(context) { snap ->
+            val payload = JSObject()
+                .put("state", snap.state)
+                .put("confidence", snap.confidence)
+                .put("cadenceHz", snap.cadenceHz)
+                .put("rmsAccel", snap.rmsAccel)
+                .put("sensorAvailable", snap.sensorAvailable)
+                .put("isVehicleLikely", snap.isVehicleLikely)
+                .put("timestamp", snap.timestamp)
+            notifyListeners("onMotionState", payload)
+        }
+    }
+
+    override fun handleOnDestroy() {
+        stopLocationWatchInternal()
+        motionDetector?.stop()
+        releaseAudioInternal()
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    fun moveTaskToBack(call: PluginCall) {
+        activity?.moveTaskToBack(true)
+        call.resolve(JSObject().put("moved", true))
+    }
 
     @PluginMethod
     fun openDialer(call: PluginCall) {
         val phone = call.getString("phone")?.trim() ?: ""
         if (phone.isEmpty()) {
-            call.reject("Phone number is required.")
+            call.resolve(
+                JSObject()
+                    .put("opened", false)
+                    .put("status", "invalid_number")
+                    .put("error", "Phone number is empty.")
+            )
             return
         }
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
-        call.resolve(JSObject().put("opened", true).put("target", phone))
+        val canHandle = intent.resolveActivity(context.packageManager) != null
+        if (!canHandle) {
+            call.resolve(
+                JSObject()
+                    .put("opened", false)
+                    .put("status", "dialer_unavailable")
+                    .put("error", "No dialer application found on this device.")
+            )
+            return
+        }
+        try {
+            context.startActivity(intent)
+            call.resolve(
+                JSObject()
+                    .put("opened", true)
+                    .put("status", "dialer_opened")
+                    .put("target", phone)
+            )
+        } catch (e: Exception) {
+            call.resolve(
+                JSObject()
+                    .put("opened", false)
+                    .put("status", "dialer_unavailable")
+                    .put("error", e.message ?: "Unable to launch dialer.")
+            )
+        }
     }
 
     @PluginMethod
@@ -97,25 +177,58 @@ class SurakshakNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun shareText(call: PluginCall) {
+        val title = call.getString("title") ?: "Share Location"
+        val text = call.getString("text") ?: ""
+        if (text.isEmpty()) {
+            call.reject("Share text is required.")
+            return
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(sendIntent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(chooser)
+            call.resolve(JSObject().put("shared", true))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("shared", false).put("error", e.message ?: "Share failed"))
+        }
+    }
+
+    @PluginMethod
     fun getPermissionStatus(call: PluginCall) {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val bg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
         } else true
         val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
+        val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoringBattery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
         } else true
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val gpsEnabled = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) ?: false
+        val networkEnabled = lm?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ?: false
 
         call.resolve(
             JSObject()
                 .put("fineLocation", fine)
+                .put("coarseLocation", coarse)
                 .put("backgroundLocation", bg)
                 .put("notifications", notif)
+                .put("microphone", mic)
                 .put("ignoringBatteryOptimizations", ignoringBattery)
+                .put("gpsEnabled", gpsEnabled)
+                .put("networkLocationEnabled", networkEnabled)
         )
     }
 
@@ -166,8 +279,32 @@ class SurakshakNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun requestMicrophonePermission(call: PluginCall) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("microphone", call, "micCallback")
+    }
+
+    @PermissionCallback
+    private fun micCallback(call: PluginCall) {
+        call.resolve(JSObject().put("granted", getPermissionState("microphone") == PermissionState.GRANTED))
+    }
+
+    @PluginMethod
     fun openBatteryOptimizationSettings(call: PluginCall) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        call.resolve(JSObject().put("opened", true))
+    }
+
+    @PluginMethod
+    fun openAppSettings(call: PluginCall) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
@@ -187,6 +324,13 @@ class SurakshakNativePlugin : Plugin() {
             call.reject("LocationManager unavailable.")
             return
         }
+        val gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        val netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        if (!gpsEnabled && !netEnabled) {
+            call.reject("Device GPS/Location services are disabled.")
+            return
+        }
+
         var best: Location? = null
         for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
             try {
@@ -197,18 +341,128 @@ class SurakshakNativePlugin : Plugin() {
             } catch (_: SecurityException) {
             }
         }
-        if (best == null) {
-            call.reject("No recent GPS fix available.")
+
+        val now = System.currentTimeMillis()
+        if (best != null && now - best.time <= 15_000L) {
+            call.resolve(locationToJs(best, "last_known"))
             return
         }
-        call.resolve(
-            JSObject()
-                .put("latitude", best.latitude)
-                .put("longitude", best.longitude)
-                .put("accuracy", best.accuracy.toDouble())
-                .put("timestamp", best.time)
-        )
+
+        // Request a fresh live fix with a 8s timeout
+        var settled = false
+        val activeProvider = if (gpsEnabled) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
+        val singleListener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (settled) return
+                settled = true
+                try {
+                    lm.removeUpdates(this)
+                } catch (_: Exception) {
+                }
+                call.resolve(locationToJs(location, "live_gps"))
+            }
+
+            override fun onProviderDisabled(provider: String) {
+                // Handled by timeout
+            }
+        }
+
+        mainHandler.post {
+            try {
+                lm.requestLocationUpdates(activeProvider, 0L, 0f, singleListener, Looper.getMainLooper())
+                mainHandler.postDelayed({
+                    if (settled) return@postDelayed
+                    settled = true
+                    try {
+                        lm.removeUpdates(singleListener)
+                    } catch (_: Exception) {
+                    }
+                    if (best != null) {
+                        call.resolve(locationToJs(best, "last_known"))
+                    } else {
+                        call.reject("GPS fix timed out. Move to an open area and try again.")
+                    }
+                }, 8000L)
+            } catch (e: SecurityException) {
+                if (!settled) {
+                    settled = true
+                    call.reject("Location permission denied.")
+                }
+            }
+        }
     }
+
+    @PluginMethod
+    fun startLocationWatch(call: PluginCall) {
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) {
+            call.reject("Location permission denied.")
+            return
+        }
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm == null) {
+            call.reject("LocationManager unavailable.")
+            return
+        }
+        stopLocationWatchInternal()
+        watchLocationManager = lm
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                motionDetector?.updateGpsSpeed(if (location.hasSpeed()) location.speed.toDouble() else null)
+                notifyListeners("onNativeLocation", locationToJs(location, "live_gps"))
+            }
+
+            override fun onProviderDisabled(provider: String) {
+                notifyListeners(
+                    "onNativeLocationError",
+                    JSObject().put("status", "disabled").put("message", "Provider $provider disabled.")
+                )
+            }
+        }
+        watchListener = listener
+        mainHandler.post {
+            try {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 4000L, 3f, listener, Looper.getMainLooper())
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 6000L, 5f, listener, Looper.getMainLooper())
+                }
+                call.resolve(JSObject().put("watching", true))
+            } catch (e: SecurityException) {
+                call.reject("Location permission denied.")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun stopLocationWatch(call: PluginCall) {
+        stopLocationWatchInternal()
+        call.resolve(JSObject().put("watching", false))
+    }
+
+    private fun stopLocationWatchInternal() {
+        val listener = watchListener ?: return
+        try {
+            watchLocationManager?.removeUpdates(listener)
+        } catch (_: Exception) {
+        }
+        watchListener = null
+    }
+
+    private fun locationToJs(loc: Location, source: String): JSObject {
+        return JSObject()
+            .put("latitude", loc.latitude)
+            .put("longitude", loc.longitude)
+            .put("accuracy", if (loc.hasAccuracy()) loc.accuracy.toDouble() else null)
+            .put("speed", if (loc.hasSpeed()) loc.speed.toDouble() else null)
+            .put("timestamp", loc.time)
+            .put("provider", loc.provider ?: "unknown")
+            .put("source", source)
+    }
+
+    // --- Safe Check-In Foreground Service ---
 
     @PluginMethod
     fun startSafeCheckinService(call: PluginCall) {
@@ -254,6 +508,162 @@ class SurakshakNativePlugin : Plugin() {
                 .put("pendingAction", pendingAction)
         )
     }
+
+    // --- Walking / Motion Detection ---
+
+    @PluginMethod
+    fun getMotionCapabilities(call: PluginCall) {
+        call.resolve(JSObject().put("sensorAvailable", motionDetector?.isSensorAvailable() ?: false))
+    }
+
+    @PluginMethod
+    fun startMotionDetection(call: PluginCall) {
+        val started = motionDetector?.start() ?: false
+        call.resolve(JSObject().put("started", started).put("sensorAvailable", motionDetector?.isSensorAvailable() ?: false))
+    }
+
+    @PluginMethod
+    fun stopMotionDetection(call: PluginCall) {
+        motionDetector?.stop()
+        call.resolve(JSObject().put("stopped", true))
+    }
+
+    @PluginMethod
+    fun updateMotionGpsSpeed(call: PluginCall) {
+        val speed = call.getDouble("speedMps")
+        motionDetector?.updateGpsSpeed(speed)
+        call.resolve(JSObject().put("updated", true))
+    }
+
+    // --- Interactive Fake Call: TTS & Speech Recognition ---
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    notifyListeners("onTtsState", JSObject().put("state", "speaking"))
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    notifyListeners("onTtsState", JSObject().put("state", "done"))
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    notifyListeners("onTtsState", JSObject().put("state", "error"))
+                }
+            })
+        }
+    }
+
+    @PluginMethod
+    fun speakText(call: PluginCall) {
+        val text = call.getString("text") ?: ""
+        val lang = call.getString("lang") ?: "en"
+        if (text.isBlank()) {
+            call.reject("Text is required.")
+            return
+        }
+        mainHandler.post {
+            if (tts == null) {
+                tts = TextToSpeech(context, this)
+            }
+            val locale = if (lang.startsWith("te")) Locale("te", "IN") else Locale("en", "IN")
+            tts?.language = locale
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "surakshak_utt_${System.currentTimeMillis()}")
+            call.resolve(JSObject().put("queued", result == TextToSpeech.SUCCESS))
+        }
+    }
+
+    @PluginMethod
+    fun stopSpeaking(call: PluginCall) {
+        mainHandler.post {
+            tts?.stop()
+            call.resolve(JSObject().put("stopped", true))
+        }
+    }
+
+    @PluginMethod
+    fun startSpeechRecognition(call: PluginCall) {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            call.resolve(JSObject().put("started", false).put("error", "microphone_permission_denied"))
+            return
+        }
+        val lang = call.getString("lang") ?: "en"
+        mainHandler.post {
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                call.resolve(JSObject().put("started", false).put("error", "speech_recognition_unavailable"))
+                return@post
+            }
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        notifyListeners("onSpeechError", JSObject().put("code", error))
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull() ?: ""
+                        notifyListeners("onSpeechResult", JSObject().put("text", text).put("isFinal", true))
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull() ?: ""
+                        if (text.isNotEmpty()) {
+                            notifyListeners("onSpeechResult", JSObject().put("text", text).put("isFinal", false))
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.startsWith("te")) "te-IN" else "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            speechRecognizer?.startListening(intent)
+            call.resolve(JSObject().put("started", true))
+        }
+    }
+
+    @PluginMethod
+    fun stopSpeechRecognition(call: PluginCall) {
+        mainHandler.post {
+            speechRecognizer?.stopListening()
+            call.resolve(JSObject().put("stopped", true))
+        }
+    }
+
+    @PluginMethod
+    fun releaseAudioResources(call: PluginCall) {
+        releaseAudioInternal()
+        call.resolve(JSObject().put("released", true))
+    }
+
+    private fun releaseAudioInternal() {
+        mainHandler.post {
+            tts?.stop()
+            tts?.shutdown()
+            tts = null
+            ttsReady = false
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        }
+    }
+
+    // --- Bluetooth & Keystore ---
 
     @PluginMethod
     fun getBluetoothStatus(call: PluginCall) {

@@ -334,6 +334,11 @@ export function HomeScreen({
                     SMS: {lastOutcome.smsStatus.replace('_', ' ')}
                   </span>
                 )}
+                {lastOutcome.dialerStatus && (
+                  <span className="rounded-md bg-shakti-purple/15 px-2 py-0.5 text-[10px] font-bold uppercase text-shakti-purple">
+                    Call: {lastOutcome.dialerStatus.replace('_', ' ')}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
                 {lastOutcome.error === 'no_contacts'

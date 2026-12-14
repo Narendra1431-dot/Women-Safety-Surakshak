@@ -1,3 +1,4 @@
+import { ArrowLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { APP_CONFIG } from '@/constants/config';
 import { STORAGE_KEYS } from '@/constants/storage';
@@ -6,9 +7,7 @@ import {
   applyPercent,
   calculateResult,
   type CalculatorOperation,
-  type CalculatorState,
   clearCalculator,
-  initialCalculatorState,
   inputDecimal,
   inputDigit,
   inputOperation,
@@ -68,13 +67,16 @@ function keyLabel(key: CalculatorKey): string {
 
 interface CalculatorDisguiseScreenProps {
   onUnlocked: () => void;
+  onBack?: () => void;
 }
 
 export function CalculatorDisguiseScreen({
   onUnlocked,
+  onBack,
 }: CalculatorDisguiseScreenProps): React.JSX.Element {
   const unlock = useDisguiseStore((s) => s.unlock);
-  const [state, setState] = useState<CalculatorState>(initialCalculatorState);
+  const state = useDisguiseStore((s) => s.calculatorState);
+  const setState = useDisguiseStore((s) => s.setCalculatorState);
   const [pinBuffer, setPinBuffer] = useState('');
 
   function pushPinDigit(digit: string): void {
@@ -139,8 +141,22 @@ export function CalculatorDisguiseScreen({
       data-testid="calculator-disguise"
       className="mx-auto flex min-h-[75vh] w-full max-w-sm flex-col justify-end rounded-3xl bg-black p-6 text-white shadow-2xl"
     >
-      <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-500">
-        <span>Calculator</span>
+      <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-400">
+        <div className="flex items-center gap-2">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back"
+              data-testid="calculator-back-btn"
+              className="flex items-center gap-1 rounded-lg bg-zinc-900 px-2 py-1 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back
+            </button>
+          )}
+          <span>Calculator</span>
+        </div>
         <span>Enter PIN + = to unlock</span>
       </div>
       <div className="mb-6 flex min-h-[88px] items-end justify-end overflow-hidden px-2">

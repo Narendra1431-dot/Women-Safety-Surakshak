@@ -336,6 +336,9 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
   const updateCheckInConfig = useSafetyStore((s) => s.updateCheckInConfig);
   const triggerCheckInReminder = useSafetyStore((s) => s.triggerCheckInReminder);
   const clearCheckInHistory = useSafetyStore((s) => s.clearCheckInHistory);
+  const motionMonitoringEnabled = useSafetyStore((s) => s.motionMonitoringEnabled);
+  const setMotionMonitoringEnabled = useSafetyStore((s) => s.setMotionMonitoringEnabled);
+  const latestMotion = useSafetyStore((s) => s.latestMotion);
 
   const [selectedInterval, setSelectedInterval] = useState<number>(checkInIntervalMinutes);
   const [stationaryEnabled, setStationaryEnabled] = useState<boolean>(
@@ -647,6 +650,57 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
           </button>
         </div>
       )}
+
+      {/* Real-Time Walking Detection Card */}
+      <div className="rounded-2xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold text-ink dark:text-off-white">
+              Real-Time Walking Detection
+            </p>
+            <p className="text-[11px] text-stone dark:text-dark-text-secondary">
+              Accelerometer + GPS speed fusion (integrated with Safe Check-In)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMotionMonitoringEnabled(!motionMonitoringEnabled)}
+            className={`rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer ${
+              motionMonitoringEnabled || checkInActive
+                ? 'bg-forest-green text-white'
+                : 'bg-shakti-purple text-white'
+            }`}
+          >
+            {checkInActive
+              ? 'Active (Check-In)'
+              : motionMonitoringEnabled
+                ? 'Stop Sensor'
+                : 'Start Sensor'}
+          </button>
+        </div>
+
+        {latestMotion ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-off-white px-3 py-2 text-xs dark:bg-near-black">
+            <span className="font-bold uppercase text-shakti-purple">
+              {latestMotion.isVehicleLikely
+                ? 'VEHICLE / NON-WALKING'
+                : latestMotion.sensorAvailable
+                  ? latestMotion.state
+                  : 'SENSOR UNAVAILABLE'}
+            </span>
+            <span className="font-mono text-[11px] text-stone dark:text-dark-text-secondary">
+              Conf: {Math.round(latestMotion.confidence * 100)}% • Cadence:{' '}
+              {latestMotion.cadenceHz.toFixed(1)} Hz
+            </span>
+          </div>
+        ) : (
+          <p className="mt-2 text-[11px] text-stone dark:text-dark-text-secondary">
+            {motionMonitoringEnabled || checkInActive
+              ? 'Waiting for motion sensor samples...'
+              : 'Sensor monitoring stopped.'}
+          </p>
+        )}
+      </div>
 
       {/* Reminder & Escalation History */}
       {(checkInReminders.length > 0 || checkInEscalations.length > 0) && (

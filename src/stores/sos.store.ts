@@ -1,16 +1,29 @@
 import { create } from 'zustand';
 import { APP_CONFIG } from '@/constants/config';
 import { STORAGE_KEYS } from '@/constants/storage';
+import {
+  cancelSOSMachine,
+  canExecuteDialerHandoff,
+  createSOSMachineState,
+  enterSOSCooldown,
+  recordDialerHandoff,
+  registerSOSTrigger,
+  type SOSMachineState,
+} from '@/services/sos/sos.machine';
 import type {
   SMSDeliveryStatus,
   SOSActivationGesture,
   SOSEventRecord,
   SOSTriggerMethod,
 } from '@/types/emergency.types';
+import { type DialerHandoffResult, initiateDialerHandoff } from '@/utils/phone.utils';
 
 export interface SOSSendOutcome {
   sent: number;
   failed: number;
+  incidentId?: string;
+  dialerStatus?: DialerHandoffResult['status'];
+  dialerTarget?: string;
   smsStatus?: SMSDeliveryStatus;
   smsComposerUrl?: string;
   primaryContactName?: string;
@@ -62,7 +75,15 @@ interface SOSStore {
   lastTriggeredAt: number | null;
   cooldownUntil: number | null;
   sosEvents: SOSEventRecord[];
+  machine: SOSMachineState;
   setActive: (active: boolean, method?: SOSTriggerMethod) => boolean;
+  registerTriggerTap: (method?: SOSTriggerMethod) => {
+    accepted: boolean;
+    activated: boolean;
+    count: number;
+    reason: string;
+  };
+  executeDialerHandoffOnce: (phone: string) => Promise<DialerHandoffResult | null>;
   setCountdown: (count: number) => void;
   setSending: (sending: boolean) => void;
   setLastOutcome: (outcome: SOSSendOutcome | null) => void;
@@ -92,23 +113,32 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
   lastTriggeredAt: null,
   cooldownUntil: null,
   sosEvents: readSosEvents(),
+  machine: createSOSMachineState(),
 
   setActive: (active, method): boolean => {
     const now = Date.now();
     if (active) {
       const state = get();
-      // Duplicate-trigger prevention: block if already active, sending, or in cooldown window
       if (state.isActive || state.isSending) {
         return false;
       }
       if (state.cooldownUntil && now < state.cooldownUntil) {
         return false;
       }
+      const incidentId =
+        state.machine.incidentId ??
+        `SRK-SOS-${now}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       set({
         isActive: true,
         triggerMethod: method ?? null,
         countdown: APP_CONFIG.SOS_COUNTDOWN_SECONDS,
         lastTriggeredAt: now,
+        machine: {
+          ...state.machine,
+          phase: 'countdown',
+          incidentId,
+          lastTriggerAt: now,
+        },
       });
       return true;
     }
@@ -117,8 +147,64 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
       isActive: false,
       triggerMethod: null,
       countdown: initialState.countdown,
+      machine: cancelSOSMachine(get().machine),
     });
     return true;
+  },
+
+  registerTriggerTap: (method = 'button') => {
+    const now = Date.now();
+    const state = get();
+    const evalRes = registerSOSTrigger(
+      { ...state.machine, cooldownUntil: state.cooldownUntil },
+      now,
+      { minIntervalMs: 0 },
+    );
+    if (!evalRes.accepted) {
+      return {
+        accepted: false,
+        activated: false,
+        count: evalRes.next.triggerCount,
+        reason: evalRes.reason,
+      };
+    }
+    if (evalRes.reason === 'activated') {
+      set({
+        isActive: true,
+        triggerMethod: method,
+        countdown: APP_CONFIG.SOS_COUNTDOWN_SECONDS,
+        lastTriggeredAt: now,
+        machine: evalRes.next,
+      });
+      return {
+        accepted: true,
+        activated: true,
+        count: evalRes.next.triggerCount,
+        reason: evalRes.reason,
+      };
+    }
+    set({
+      machine: evalRes.next,
+      lastTriggeredAt: now,
+    });
+    return {
+      accepted: true,
+      activated: false,
+      count: evalRes.next.triggerCount,
+      reason: evalRes.reason,
+    };
+  },
+
+  executeDialerHandoffOnce: async (phone) => {
+    const state = get();
+    if (!canExecuteDialerHandoff(state.machine)) {
+      return null;
+    }
+    const result = await initiateDialerHandoff(phone);
+    set((s) => ({
+      machine: recordDialerHandoff(s.machine, result),
+    }));
+    return result;
   },
 
   setCountdown: (countdown): void => set({ countdown }),
@@ -155,14 +241,22 @@ export const useSOSStore = create<SOSStore>((set, get) => ({
   },
 
   startCooldown: (): void =>
-    set({ cooldownUntil: Date.now() + APP_CONFIG.SOS_DUPLICATE_COOLDOWN_MS }),
+    set((s) => ({
+      cooldownUntil: Date.now() + APP_CONFIG.SOS_DUPLICATE_COOLDOWN_MS,
+      machine: enterSOSCooldown(s.machine, Date.now()),
+    })),
 
-  clearCooldown: (): void => set({ cooldownUntil: null }),
+  clearCooldown: (): void =>
+    set((s) => ({
+      cooldownUntil: null,
+      machine: { ...s.machine, cooldownUntil: null, phase: 'idle' },
+    })),
 
   reset: (): void =>
     set({
       ...initialState,
       lastTriggeredAt: null,
       cooldownUntil: null,
+      machine: createSOSMachineState(),
     }),
 }));

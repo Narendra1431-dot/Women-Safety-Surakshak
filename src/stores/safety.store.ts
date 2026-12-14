@@ -11,6 +11,7 @@ import {
   INITIAL_STATIONARY_STATE,
   type StationaryTrackerState,
 } from '@/services/checkin/checkin.engine';
+import type { MotionReading } from '@/services/motion/walking.detector';
 import type {
   CheckInEscalationAttempt,
   CheckInReminderRecord,
@@ -78,6 +79,8 @@ interface SafetyStore {
   lastEscalationAt: number | null;
   activeReminderId: string | null;
   nextRepeatReminderAt: number | null;
+  motionMonitoringEnabled: boolean;
+  latestMotion: MotionReading | null;
 
   // Actions
   logSmsAlert: (
@@ -179,6 +182,8 @@ interface SafetyStore {
     patch: Partial<Pick<CheckInEscalationAttempt, 'status' | 'error' | 'serverSynced' | 'smsComposerUrl'>>,
   ) => void;
   clearCheckInHistory: () => void;
+  setMotionMonitoringEnabled: (enabled: boolean) => void;
+  reportMotionReading: (reading: MotionReading) => void;
 }
 
 export const useSafetyStore = create<SafetyStore>((set, get) => ({
@@ -239,6 +244,8 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   lastEscalationAt: null,
   activeReminderId: null,
   nextRepeatReminderAt: null,
+  motionMonitoringEnabled: false,
+  latestMotion: null,
 
   logSmsAlert: (type, contactsSent, contactsFailed, locationUrl, messagePreview, options) => {
     const record: SMSAlertRecord = {
@@ -707,5 +714,35 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   clearCheckInHistory: () => {
     writeJson(STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY, []);
     set({ checkInReminders: [], checkInEscalations: [] });
+  },
+
+  setMotionMonitoringEnabled: (motionMonitoringEnabled) => {
+    set({
+      motionMonitoringEnabled,
+      latestMotion: motionMonitoringEnabled ? get().latestMotion : null,
+    });
+  },
+
+  reportMotionReading: (reading) => {
+    const state = get();
+    // Integrate with Safe Check-In: confirmed walking/running resets stationary timer to prevent false stationary alerts
+    if (
+      state.checkInActive &&
+      (reading.state === 'walking' || reading.state === 'running') &&
+      reading.confidence >= 0.6 &&
+      !reading.isVehicleLikely
+    ) {
+      set({
+        latestMotion: reading,
+        stationaryState: {
+          ...state.stationaryState,
+          stationarySinceMs: reading.timestamp,
+          isStationary: false,
+          stationaryDurationMs: 0,
+        },
+      });
+      return;
+    }
+    set({ latestMotion: reading });
   },
 }));

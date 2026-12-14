@@ -1,3 +1,4 @@
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import type { GpsStatus, HelpCategory, LocationData, LocationSource, NearbyPlace } from '@/types/location.types';
 import { getDistanceKm } from '@/utils/location.utils';
 
@@ -52,12 +53,58 @@ export async function probeLocationPermission(): Promise<PermissionState | 'unkn
   }
 }
 
-export function requestFreshLocation(): Promise<{
+export async function requestFreshLocation(): Promise<{
   location: LocationData | null;
   source: LocationSource;
   status: GpsStatus;
   error: string | null;
 }> {
+  if (isAndroidNativeApp()) {
+    try {
+      const perm = await SurakshakNative.getPermissionStatus();
+      if (!perm.fineLocation && !perm.coarseLocation) {
+        const req = await SurakshakNative.requestLocationPermissions();
+        if (!req.granted) {
+          return {
+            location: null,
+            source: null,
+            status: 'permission_denied',
+            error: 'Location permission denied. Enable Precise or Approximate location in Android settings.',
+          };
+        }
+      }
+      if (perm.gpsEnabled === false && perm.networkLocationEnabled === false) {
+        return {
+          location: null,
+          source: null,
+          status: 'disabled',
+          error: 'Device GPS/Location is turned off. Enable Location services.',
+        };
+      }
+      const fix = await SurakshakNative.getCurrentLocation();
+      const source: LocationSource = fix.source === 'last_known' ? 'last_known' : 'live_gps';
+      const isStale = Date.now() - fix.timestamp > 120_000;
+      return {
+        location: {
+          latitude: fix.latitude,
+          longitude: fix.longitude,
+          accuracy: fix.accuracy ?? undefined,
+          timestamp: fix.timestamp,
+        },
+        source: isStale ? 'last_known' : source,
+        status: isStale || source === 'last_known' ? 'last_known' : 'active',
+        error: null,
+      };
+    } catch (err) {
+      return {
+        location: null,
+        source: null,
+        status: 'unavailable',
+        error: err instanceof Error ? err.message : 'Unable to obtain native Android GPS fix.',
+      };
+    }
+  }
+
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     return Promise.resolve({
       location: null,
@@ -119,6 +166,52 @@ export function watchLiveLocation(
   onUpdate: (location: LocationData, source: LocationSource) => void,
   onStatusError: (status: GpsStatus, message: string) => void,
 ): () => void {
+  if (isAndroidNativeApp()) {
+    let cancelled = false;
+    let locHandle: { remove: () => Promise<void> } | null = null;
+    let errHandle: { remove: () => Promise<void> } | null = null;
+
+    void (async () => {
+      try {
+        locHandle = await SurakshakNative.addListener('onNativeLocation', (fix) => {
+          if (cancelled) return;
+          const isStale = Date.now() - fix.timestamp > 120_000;
+          onUpdate(
+            {
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+              accuracy: fix.accuracy ?? undefined,
+              timestamp: fix.timestamp,
+            },
+            isStale ? 'last_known' : fix.source === 'last_known' ? 'last_known' : 'live_gps',
+          );
+        });
+        errHandle = await SurakshakNative.addListener('onNativeLocationError', (err) => {
+          if (cancelled) return;
+          onStatusError(
+            err.status === 'disabled' ? 'disabled' : 'unavailable',
+            err.message || 'Location provider error.',
+          );
+        });
+        await SurakshakNative.startLocationWatch();
+      } catch (err) {
+        if (!cancelled) {
+          onStatusError(
+            'permission_denied',
+            err instanceof Error ? err.message : 'Unable to start Android location watch.',
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      void locHandle?.remove();
+      void errHandle?.remove();
+      void SurakshakNative.stopLocationWatch().catch(() => undefined);
+    };
+  }
+
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     onStatusError('unavailable', 'Geolocation API is not supported in this browser.');
     return () => undefined;
@@ -278,4 +371,32 @@ export async function fetchRealNearbyHelpPlaces(
 
 export function buildDirectionsUrl(latitude: number, longitude: number): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`;
+}
+
+export async function shareLocationText(title: string, text: string): Promise<boolean> {
+  if (isAndroidNativeApp()) {
+    try {
+      const res = await SurakshakNative.shareText({ title, text });
+      return res.shared;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
