@@ -210,9 +210,12 @@ describe('Ultimate Master Suite — Maps, Nearby Help, Unsafe Zones, Journey, Au
     render(<App />);
 
     fireEvent.click(screen.getByText('Live Tracking & Journeys'));
-    fireEvent.click(screen.getByText('Point-to-Point Safe Journey'));
+    fireEvent.click(screen.getByText('Point-to-Point Journey'));
 
     // Default 60 min (1 hour) journey start
+    fireEvent.change(screen.getByPlaceholderText(/Metro Station/i), {
+      target: { value: 'Home' },
+    });
     fireEvent.click(screen.getByText('Start Safe Journey Watchdog'));
     await waitFor(() => {
       expect(useLocationStore.getState().isSafeJourneyActive).toBe(true);
