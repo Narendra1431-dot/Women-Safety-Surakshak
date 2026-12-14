@@ -430,8 +430,27 @@ export function IncomingCallOverlay({
         endFakeCallSession();
       }
     });
-    return () => unsub();
-  }, [visible, endFakeCallSession]);
+    const handleVisibility = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        clearTimers();
+        cleanupListenersAndRec();
+        setIsListening(false);
+        void stopFakeCallAudio();
+        if (activeCallRef.current) {
+          setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        }
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    return () => {
+      unsub();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
+  }, [visible, endFakeCallSession, clearTimers, cleanupListenersAndRec, isMuted]);
 
   useEffect(() => {
     if (!visible || !answered || !isAndroidNativeApp()) return;

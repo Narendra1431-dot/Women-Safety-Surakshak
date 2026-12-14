@@ -13,6 +13,12 @@ import { voiceNotificationService } from '@/services/notifications/voice-notific
 import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { useRadarStore } from '@/stores/radar.store';
 import { useSafetySettingsStore } from '@/stores/safety-settings.store';
+import {
+  BleChunkReassembler,
+  chunkBlePayload,
+  parseBleEmergencyPayload,
+} from '@/services/radar/ble-protocol';
+import { validateEmergencyDialTarget } from '@/utils/phone.utils';
 import { useSOSStore } from '@/stores/sos.store';
 
 function flattenKeys(obj: Record<string, unknown>, prefix = ''): Record<string, string> {
@@ -185,5 +191,42 @@ describe('Final 15-Bug Integration Verification Suite', () => {
       (k) => k.startsWith('home.') && k !== 'home.sos' && te[k] === en[k],
     );
     expect(untranslatedTeHome).toEqual([]);
+  });
+
+  it('Bug 12: Preserves 11-digit configured number 90596612006 without silent truncation', () => {
+    const res = validateEmergencyDialTarget('90596612006');
+    expect(res.valid).toBe(true);
+    expect(res.normalized).toBe('90596612006');
+    expect(res.formatCategory).toBe('non_standard_configured');
+    expect(res.warning).toContain('11 digits');
+  });
+
+  it('Bug 06: BLE emergency message chunks and reassembles with incidentId, GPS, accuracy, and timestamp', () => {
+    const raw = JSON.stringify({
+      type: 'SURAKSHAK_BLE_SOS',
+      alertId: 'alert_123',
+      incidentId: 'SRK-SOS-123',
+      senderId: 'WS-TEST01',
+      message: 'I am here. I need emergency help. Please contact me and help.',
+      latitude: 17.385,
+      longitude: 78.486,
+      accuracy: 12.5,
+      timestamp: 1700000000000,
+    });
+    const frames = chunkBlePayload(raw, 64);
+    expect(frames.length).toBeGreaterThan(1);
+    const reassembler = new BleChunkReassembler();
+    let assembled: string | undefined;
+    for (const frame of frames) {
+      const out = reassembler.push(frame);
+      if (out.complete) assembled = out.payload;
+    }
+    expect(assembled).toBeDefined();
+    const parsed = parseBleEmergencyPayload(assembled!);
+    expect(parsed?.message).toBe('I am here. I need emergency help. Please contact me and help.');
+    expect(parsed?.incidentId).toBe('SRK-SOS-123');
+    expect(parsed?.latitude).toBe(17.385);
+    expect(parsed?.longitude).toBe(78.486);
+    expect(parsed?.accuracy).toBe(12.5);
   });
 });
