@@ -5,7 +5,6 @@ import {
   type UnifiedAlertEvent,
 } from '@/types/alert-history.types';
 import {
-  dedupeAlertEvents,
   filterAlertEvents,
   sortChronological,
   useAlertHistoryStore,
@@ -205,7 +204,7 @@ describe('Bug 10 — Unified Alert History', () => {
       baseEvent({ id: `e${i}`, createdAt: i, dedupeKey: null }),
     );
     const sorted = sortChronological(many);
-    expect(sorted[0].createdAt).toBe(many.length + 9);
+    expect(sorted[0].createdAt).toBe(ALERT_HISTORY_STORAGE_LIMIT + 9);
     expect(sorted[sorted.length - 1].createdAt).toBe(0);
 
     for (let i = 0; i < ALERT_HISTORY_STORAGE_LIMIT + 5; i += 1) {

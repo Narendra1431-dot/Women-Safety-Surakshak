@@ -1,5 +1,7 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { ref as storageRef, uploadBytesResumable, type UploadTask } from 'firebase/storage';
 import { firebaseService } from '@/services/cloud/firebase.service';
+import { getAudioBlob } from '@/services/recording/recording.service';
 import {
   useCloudSyncStore,
   type CloudSyncQueueItem,
@@ -37,6 +39,7 @@ export function computeExponentialBackoffMs(retryCount: number): number {
 class CloudSyncService {
   private networkAttached = false;
   private syncingInProgress = false;
+  private activeUploadTasks = new Map<string, UploadTask>();
 
   init(): void {
     firebaseService.initialize();
@@ -271,6 +274,67 @@ class CloudSyncService {
     }
 
     return { synced, failed, skippedOffline: false };
+  }
+
+  async uploadRecordingWithConsent(
+    recordingId: string,
+    filename: string,
+    mimeType: string,
+    onProgress?: (percent: number) => void,
+  ): Promise<{ uploaded: boolean; cloudPath?: string; error?: string }> {
+    const store = useCloudSyncStore.getState();
+    const uid = store.authUser?.uid;
+    if (!store.firebaseConfigured || !firebaseService.isConfigured()) {
+      return { uploaded: false, error: 'Firebase is NOT CONFIGURED.' };
+    }
+    if (!uid) {
+      return { uploaded: false, error: 'Sign in required before uploading recordings.' };
+    }
+    if (!store.consent.audioRecordingBackup) {
+      return { uploaded: false, error: 'Audio recording cloud backup consent is disabled.' };
+    }
+    const storage = firebaseService.getStorageInstance();
+    if (!storage) {
+      return { uploaded: false, error: 'Firebase Storage is unavailable.' };
+    }
+    const blob = await getAudioBlob(recordingId);
+    if (!blob) {
+      return { uploaded: false, error: 'Local audio file not found in vault.' };
+    }
+
+    const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const cloudPath = `recordings/${uid}/${safeName}`;
+    const fileRef = storageRef(storage, cloudPath);
+
+    return new Promise((resolve) => {
+      const task = uploadBytesResumable(fileRef, blob, { contentType: mimeType || 'audio/webm' });
+      this.activeUploadTasks.set(recordingId, task);
+      task.on(
+        'state_changed',
+        (snap) => {
+          if (snap.totalBytes > 0) {
+            onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+          }
+        },
+        (err) => {
+          this.activeUploadTasks.delete(recordingId);
+          resolve({ uploaded: false, error: err.message || 'Upload failed or cancelled.' });
+        },
+        () => {
+          this.activeUploadTasks.delete(recordingId);
+          onProgress?.(100);
+          resolve({ uploaded: true, cloudPath });
+        },
+      );
+    });
+  }
+
+  cancelRecordingUpload(recordingId: string): boolean {
+    const task = this.activeUploadTasks.get(recordingId);
+    if (!task) return false;
+    const cancelled = task.cancel();
+    this.activeUploadTasks.delete(recordingId);
+    return cancelled;
   }
 }
 

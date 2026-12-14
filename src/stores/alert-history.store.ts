@@ -126,10 +126,10 @@ export const useAlertHistoryStore = create<AlertHistoryStore>((set, get) => ({
       description: input.description,
       location: input.location
         ? {
-            latitude: input.location.latitude,
-            longitude: input.location.longitude,
-            locationUrl: input.location.locationUrl,
-          }
+          latitude: input.location.latitude,
+          longitude: input.location.longitude,
+          locationUrl: input.location.locationUrl,
+        }
         : null,
       relatedId: input.relatedId ?? null,
       deliveryStatus: input.deliveryStatus ?? 'pending',
