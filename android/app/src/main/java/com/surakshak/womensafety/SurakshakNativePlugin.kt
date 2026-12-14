@@ -130,6 +130,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var bleGattServer: BluetoothGattServer? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
     private val receivedBleAlertHashes = mutableSetOf<Int>()
+    private val bleChunkBuffers = mutableMapOf<String, MutableMap<Int, String>>()
     private val dispatchedSmsKeys = mutableSetOf<String>()
     private val retriedSmsKeys = mutableSetOf<String>()
     private val pendingSmsBodies = mutableMapOf<String, String>()
@@ -1665,20 +1666,43 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                     value: ByteArray?
                 ) {
                     if (characteristic.uuid == charUuid && value != null) {
-                        val payloadStr = String(value, Charsets.UTF_8)
-                        val payloadHash = payloadStr.hashCode()
-                        if (receivedBleAlertHashes.add(payloadHash)) {
-                            if (receivedBleAlertHashes.size > 50) {
-                                receivedBleAlertHashes.clear()
-                                receivedBleAlertHashes.add(payloadHash)
+                        val rawFrame = String(value, Charsets.UTF_8)
+                        var assembledPayload: String? = null
+                        if (rawFrame.startsWith("CHK|")) {
+                            val parts = rawFrame.split("|", limit = 4)
+                            if (parts.size == 4) {
+                                val msgId = "${device.address}:${parts[1]}"
+                                val idxTotal = parts[2].split("/")
+                                val idx = idxTotal.getOrNull(0)?.toIntOrNull()
+                                val total = idxTotal.getOrNull(1)?.toIntOrNull()
+                                if (idx != null && total != null && total > 0 && idx in 0 until total) {
+                                    val map = bleChunkBuffers.getOrPut(msgId) { mutableMapOf() }
+                                    map[idx] = parts[3]
+                                    if (map.size == total) {
+                                        assembledPayload = (0 until total).joinToString("") { map[it] ?: "" }
+                                        bleChunkBuffers.remove(msgId)
+                                    }
+                                }
                             }
-                            notifyListeners(
-                                "onBleAlertReceived",
-                                JSObject()
-                                    .put("fromAddress", device.address ?: "unknown")
-                                    .put("payload", payloadStr)
-                                    .put("receivedAt", System.currentTimeMillis())
-                            )
+                        } else {
+                            assembledPayload = rawFrame
+                        }
+
+                        if (assembledPayload != null) {
+                            val payloadHash = assembledPayload.hashCode()
+                            if (receivedBleAlertHashes.add(payloadHash)) {
+                                if (receivedBleAlertHashes.size > 50) {
+                                    receivedBleAlertHashes.clear()
+                                    receivedBleAlertHashes.add(payloadHash)
+                                }
+                                notifyListeners(
+                                    "onBleAlertReceived",
+                                    JSObject()
+                                        .put("fromAddress", device.address ?: "unknown")
+                                        .put("payload", assembledPayload)
+                                        .put("receivedAt", System.currentTimeMillis())
+                                )
+                            }
                         }
                         if (responseNeeded) {
                             bleGattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
@@ -1748,6 +1772,19 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         bleGattServer = null
     }
 
+    private fun chunkPayloadForBle(payload: String, maxChunkBytes: Int): List<ByteArray> {
+        val rawBytes = payload.toByteArray(Charsets.UTF_8)
+        if (rawBytes.size <= maxChunkBytes) {
+            return listOf(rawBytes)
+        }
+        val msgId = (System.currentTimeMillis() and 0xFFFF).toString(16).uppercase()
+        val sliceChars = (maxChunkBytes - 24).coerceAtLeast(8)
+        val slices = payload.chunked(sliceChars)
+        return slices.mapIndexed { idx, part ->
+            "CHK|$msgId|$idx/${slices.size}|$part".toByteArray(Charsets.UTF_8)
+        }
+    }
+
     @PluginMethod
     fun sendBleRadarPacket(call: PluginCall) {
         val address = call.getString("address") ?: ""
@@ -1779,73 +1816,112 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             }
         }
 
-        try {
-            val gattRef = dev.connectGatt(context, false, object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        if (!gatt.requestMtu(256)) {
-                            gatt.discoverServices()
+        fun attemptGattSend(attempt: Int) {
+            var negotiatedMtu = 23
+            var chunks: List<ByteArray> = emptyList()
+            var chunkIndex = 0
+            var targetChar: BluetoothGattCharacteristic? = null
+
+            fun writeNextChunk(gatt: BluetoothGatt): Boolean {
+                val ch = targetChar ?: return false
+                if (chunkIndex >= chunks.size) return true
+                val bytes = chunks[chunkIndex]
+                return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.value = bytes
+                    @Suppress("DEPRECATION")
+                    gatt.writeCharacteristic(ch)
+                }
+            }
+
+            try {
+                val gattRef = dev.connectGatt(context, false, object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            if (!gatt.requestMtu(256)) {
+                                gatt.discoverServices()
+                            }
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            gatt.close()
+                            if (status == 133 && attempt == 0 && !resolved.get()) {
+                                mainHandler.postDelayed({ attemptGattSend(1) }, 350L)
+                            } else {
+                                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"))
+                            }
                         }
-                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        gatt.close()
-                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_disconnected"))
                     }
-                }
 
-                override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                    gatt.discoverServices()
-                }
+                    override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                        if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) {
+                            negotiatedMtu = mtu
+                        }
+                        gatt.discoverServices()
+                    }
 
-                override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                    if (status != BluetoothGatt.GATT_SUCCESS) {
-                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "service_discovery_failed"), gatt)
-                        return
+                    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "service_discovery_failed"), gatt)
+                            return
+                        }
+                        val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
+                        if (characteristic == null) {
+                            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_service_missing"), gatt)
+                            return
+                        }
+                        targetChar = characteristic
+                        val maxChunkPayload = (negotiatedMtu - 3).coerceAtLeast(20)
+                        chunks = chunkPayloadForBle(payload, maxChunkPayload)
+                        chunkIndex = 0
+                        if (!writeNextChunk(gatt)) {
+                            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"), gatt)
+                        }
                     }
-                    val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
-                    if (characteristic == null) {
-                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_service_missing"), gatt)
-                        return
-                    }
-                    val bytes = payload.toByteArray(Charsets.UTF_8)
-                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-                    } else {
-                        @Suppress("DEPRECATION")
-                        characteristic.value = bytes
-                        @Suppress("DEPRECATION")
-                        gatt.writeCharacteristic(characteristic)
-                    }
-                    if (!ok) {
-                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"), gatt)
-                    }
-                }
 
-                override fun onCharacteristicWrite(
-                    gatt: BluetoothGatt,
-                    characteristic: BluetoothGattCharacteristic,
-                    status: Int
-                ) {
-                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                    override fun onCharacteristicWrite(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        status: Int
+                    ) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finishOnce(
+                                JSObject().put("sent", false).put("status", "failed").put("ack", false).put("error", "gatt_write_status_$status"),
+                                gatt
+                            )
+                            return
+                        }
+                        chunkIndex += 1
+                        if (chunkIndex < chunks.size) {
+                            if (!writeNextChunk(gatt)) {
+                                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_chunk_write_failed"), gatt)
+                            }
+                            return
+                        }
                         finishOnce(
-                            JSObject().put("sent", true).put("status", "delivered_to_device").put("ack", true),
+                            JSObject()
+                                .put("sent", true)
+                                .put("status", "delivered_to_device")
+                                .put("ack", true)
+                                .put("chunks", chunks.size)
+                                .put("mtu", negotiatedMtu),
                             gatt
                         )
-                    } else {
-                        finishOnce(
-                            JSObject().put("sent", false).put("status", "failed").put("ack", false).put("error", "gatt_write_status_$status"),
-                            gatt
-                        )
                     }
+                })
+                if (attempt == 0) {
+                    mainHandler.postDelayed({
+                        finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_timeout"), gattRef)
+                    }, 10_000L)
                 }
-            })
-            mainHandler.postDelayed({
-                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_timeout"), gattRef)
-            }, 10_000L)
-        } catch (e: SecurityException) {
-            finishOnce(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
-        } catch (e: Exception) {
-            finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", e.message))
+            } catch (e: SecurityException) {
+                finishOnce(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
+            } catch (e: Exception) {
+                finishOnce(JSObject().put("sent", false).put("status", "failed").put("error", e.message))
+            }
         }
+
+        attemptGattSend(0)
     }
 
     @PluginMethod

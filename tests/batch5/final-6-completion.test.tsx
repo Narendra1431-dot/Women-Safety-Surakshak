@@ -46,6 +46,14 @@ vi.mock('@/services/android/surakshak-native', () => ({
 }));
 
 import App from '@/App';
+import {
+  BleChunkReassembler,
+  buildBleAppAck,
+  chunkBlePayload,
+  parseBleAppAck,
+  parseBleEmergencyPayload,
+  parseBleServiceDataParticipantId,
+} from '@/services/radar/ble-protocol';
 import { sirenService } from '@/services/siren.service';
 import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { useAuthStore } from '@/stores/auth.store';
@@ -231,5 +239,66 @@ describe('Final 6 Partial Bugs Completion Suite (Bugs 01, 02, 04, 09, 10, 13)', 
     expect(sentPayload.latitude).toBe(17.385);
     expect(sentPayload.longitude).toBe(78.486);
     expect(sentPayload.accuracy).toBe(9);
+  });
+
+  it('Bug 09 & 10: BLE advertisement parsing, 20-byte MTU chunking/reassembly, and app-level ACK', () => {
+    const pid = parseBleServiceDataParticipantId(new TextEncoder().encode('WS-99AA\0'));
+    expect(pid).toBe('WS-99AA');
+
+    const payload = JSON.stringify({
+      type: 'SURAKSHAK_BLE_SOS',
+      alertId: 'alert_901',
+      incidentId: 'SRK-SOS-901',
+      senderId: 'WS-99AA',
+      message: 'I am here. I need emergency help. Please contact me and help.',
+      latitude: 17.385,
+      longitude: 78.486,
+      accuracy: 8,
+      timestamp: 1700000000000,
+    });
+
+    // Simulate 23-byte BLE default MTU (20-byte payload chunks)
+    const chunks = chunkBlePayload(payload, 40);
+    expect(chunks.length).toBeGreaterThan(2);
+
+    const reassembler = new BleChunkReassembler();
+    let assembled: string | undefined;
+    for (const frame of chunks) {
+      const res = reassembler.push(frame);
+      if (res.complete) {
+        assembled = res.payload;
+      }
+    }
+    expect(assembled).toBe(payload);
+
+    const parsed = parseBleEmergencyPayload(assembled!);
+    expect(parsed?.alertId).toBe('alert_901');
+    expect(parsed?.latitude).toBe(17.385);
+    expect(parsed?.accuracy).toBe(8);
+
+    const ack = buildBleAppAck(parsed!.alertId);
+    expect(parseBleAppAck(ack)).toBe('alert_901');
+  });
+
+  it('Bug 02 & 13: SMS recipient statuses update independently and failed SMS never cancels primary call', async () => {
+    useSOSStore.getState().setLastOutcome({
+      sent: 2,
+      failed: 0,
+      incidentId: 'SRK-SOS-IND',
+      smsState: 'SENDING',
+      callState: 'CALL_INITIATED',
+      recipientResults: [
+        { phone: '+919849011111', name: 'Contact 1', status: 'SENDING' },
+        { phone: '+919849022222', name: 'Contact 2', status: 'SENDING' },
+      ],
+    });
+
+    useSOSStore.getState().updateSmsRecipientStatus('SRK-SOS-IND', '+919849011111', 'FAILED');
+    useSOSStore.getState().updateSmsRecipientStatus('SRK-SOS-IND', '+919849022222', 'DELIVERY_CONFIRMED');
+
+    const results = useSOSStore.getState().lastOutcome?.recipientResults ?? [];
+    expect(results.find((r) => r.phone === '+919849011111')?.status).toBe('FAILED');
+    expect(results.find((r) => r.phone === '+919849022222')?.status).toBe('DELIVERY_CONFIRMED');
+    expect(useSOSStore.getState().lastOutcome?.callState).toBe('CALL_INITIATED');
   });
 });
