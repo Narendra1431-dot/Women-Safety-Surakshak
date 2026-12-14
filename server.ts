@@ -55,7 +55,10 @@ interface OverpassElement {
 
 const PORT = 3000;
 const PLACES_ENDPOINT = 'https://places.googleapis.com/v1/places:searchNearby';
-const OVERPASS_ENDPOINT = 'https://overpass-api.de/api/interpreter';
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+] as const;
 const SEARCH_RADIUS_METERS = 5000.0;
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -179,67 +182,76 @@ async function fetchFromGooglePlaces(
 
 async function fetchFromOverpass(lat: number, lng: number): Promise<NearbyPlaceDto[]> {
   const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${SEARCH_RADIUS_METERS},${lat},${lng});node["emergency"="ambulance_station"](around:${SEARCH_RADIUS_METERS},${lat},${lng}););out center 50;`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12_000);
 
-  try {
-    const response = await fetch(OVERPASS_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Overpass upstream returned HTTP ${response.status}`);
-    }
-    const payload = (await response.json()) as { elements?: OverpassElement[]; error?: string };
-    if (payload.error || !Array.isArray(payload.elements)) {
-      throw new Error(payload.error || 'Overpass returned an invalid response');
-    }
-    const results: NearbyPlaceDto[] = [];
-    const seen = new Set<string>();
+  let lastError: Error | null = null;
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10_000);
 
-    for (const el of payload.elements) {
-      const pLat = el.lat ?? el.center?.lat;
-      const pLng = el.lon ?? el.center?.lon;
-      const rawType = el.tags?.amenity ?? (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
-      const category = mapCategory(rawType, el.tags);
-      if (pLat === undefined || pLng === undefined || category === null) continue;
-
-      const name = el.tags?.name?.trim() || `${category.replace('_', ' ')} facility`;
-      const dedupeKey = `${category}:${name.toLowerCase()}:${pLat.toFixed(4)}:${pLng.toFixed(4)}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-
-      const addressParts = [
-        el.tags?.['addr:housenumber'],
-        el.tags?.['addr:street'],
-        el.tags?.['addr:suburb'] ?? el.tags?.['addr:neighbourhood'],
-        el.tags?.['addr:city'],
-      ].filter(Boolean);
-
-      results.push({
-        id: `osm_${el.type}_${el.id}`,
-        name,
-        address:
-          addressParts.length > 0
-            ? addressParts.join(', ')
-            : el.tags?.['addr:full'] || el.tags?.operator || 'OpenStreetMap verified location',
-        latitude: pLat,
-        longitude: pLng,
-        isOpen: el.tags?.opening_hours === '24/7' ? true : null,
-        openingHoursText: el.tags?.opening_hours,
-        distanceKm: Number(haversineKm(lat, lng, pLat, pLng).toFixed(2)),
-        phoneNumber: el.tags?.phone ?? el.tags?.['contact:phone'] ?? undefined,
-        category,
-        source: 'openstreetmap',
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
       });
-    }
+      if (!response.ok) {
+        lastError = new Error(`Overpass upstream returned HTTP ${response.status}`);
+        continue;
+      }
+      const payload = (await response.json()) as { elements?: OverpassElement[]; error?: string };
+      if (payload.error || !Array.isArray(payload.elements)) {
+        lastError = new Error(payload.error || 'Overpass returned an invalid response');
+        continue;
+      }
+      const results: NearbyPlaceDto[] = [];
+      const seen = new Set<string>();
 
-    return results.sort((a, b) => a.distanceKm - b.distanceKm);
-  } finally {
-    clearTimeout(timeoutId);
+      for (const el of payload.elements) {
+        const pLat = el.lat ?? el.center?.lat;
+        const pLng = el.lon ?? el.center?.lon;
+        const rawType = el.tags?.amenity ?? (el.tags?.emergency === 'ambulance_station' ? 'ambulance_station' : undefined);
+        const category = mapCategory(rawType, el.tags);
+        if (pLat === undefined || pLng === undefined || category === null) continue;
+
+        const name = el.tags?.name?.trim() || `${category.replace('_', ' ')} facility`;
+        const dedupeKey = `${category}:${name.toLowerCase()}:${pLat.toFixed(4)}:${pLng.toFixed(4)}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        const addressParts = [
+          el.tags?.['addr:housenumber'],
+          el.tags?.['addr:street'],
+          el.tags?.['addr:suburb'] ?? el.tags?.['addr:neighbourhood'],
+          el.tags?.['addr:city'],
+        ].filter(Boolean);
+
+        results.push({
+          id: `osm_${el.type}_${el.id}`,
+          name,
+          address:
+            addressParts.length > 0
+              ? addressParts.join(', ')
+              : el.tags?.['addr:full'] || el.tags?.operator || 'OpenStreetMap verified location',
+          latitude: pLat,
+          longitude: pLng,
+          isOpen: el.tags?.opening_hours === '24/7' ? true : null,
+          openingHoursText: el.tags?.opening_hours,
+          distanceKm: Number(haversineKm(lat, lng, pLat, pLng).toFixed(2)),
+          phoneNumber: el.tags?.phone ?? el.tags?.['contact:phone'] ?? undefined,
+          category,
+          source: 'openstreetmap',
+        });
+      }
+
+      return results.sort((a, b) => a.distanceKm - b.distanceKm);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Overpass request failed');
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
+  throw lastError ?? new Error('Overpass providers unavailable');
 }
 
 interface NominatimItem {
@@ -261,18 +273,18 @@ async function fetchFromNominatim(lat: number, lng: number): Promise<NearbyPlace
   const timeoutId = setTimeout(() => controller.abort(), 12_000);
 
   try {
-    const batches = await Promise.all(
-      categories.map(async (cat) => {
-        const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&amenity=${cat}&viewbox=${encodeURIComponent(viewbox)}&bounded=1&addressdetails=1&extratags=1&limit=6`;
-        const resp = await fetch(url, {
-          headers: { 'User-Agent': 'WomenSafetyApp/1.0 (emergency-nearby-help)' },
-          signal: controller.signal,
-        });
-        if (!resp.ok) return [] as NearbyPlaceDto[];
-        const items = (await resp.json()) as NominatimItem[];
-        if (!Array.isArray(items)) return [] as NearbyPlaceDto[];
-
-        return items
+    const batches: NearbyPlaceDto[][] = [];
+    for (const cat of categories) {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&amenity=${cat}&viewbox=${encodeURIComponent(viewbox)}&bounded=1&addressdetails=1&extratags=1&limit=6`;
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'SurakshakWomenSafety/1.0 (emergency-nearby-help)' },
+        signal: controller.signal,
+      });
+      if (!resp.ok) continue;
+      const items = (await resp.json()) as NominatimItem[];
+      if (!Array.isArray(items)) continue;
+      batches.push(
+        items
           .map((item): NearbyPlaceDto | null => {
             const pLat = Number(item.lat);
             const pLng = Number(item.lon);
@@ -294,9 +306,9 @@ async function fetchFromNominatim(lat: number, lng: number): Promise<NearbyPlace
               source: 'nominatim',
             };
           })
-          .filter((x): x is NearbyPlaceDto => x !== null);
-      }),
-    );
+          .filter((x): x is NearbyPlaceDto => x !== null),
+      );
+    }
 
     const seen = new Set<string>();
     const combined: NearbyPlaceDto[] = [];
@@ -731,6 +743,8 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     res.status(201).json({ escalation: stored, deduplicated: false });
   });
 
+  const nearbyCache = new Map<string, { expiresAt: number; payload: { source: string; projectNumber: string | null; places: NearbyPlaceDto[] } }>();
+
   router.get('/nearby-help', async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
@@ -739,13 +753,22 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
       return;
     }
 
+    const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}`;
+    const cached = nearbyCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
     const apiKey = process.env.GOOGLE_API_KEY?.trim();
     const projectNumber = process.env.GOOGLE_CLOUD_PROJECT_NUMBER?.trim();
 
-    if (apiKey) {
+    if (apiKey && !apiKey.startsWith('MY_')) {
       const gPlaces = await fetchFromGooglePlaces(lat, lng, apiKey, projectNumber);
       if (gPlaces !== null && gPlaces.length > 0) {
-        res.json({ source: 'google_places', projectNumber: projectNumber ?? null, places: gPlaces });
+        const payload = { source: 'google_places', projectNumber: projectNumber ?? null, places: gPlaces };
+        nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
+        res.json(payload);
         return;
       }
     }
@@ -753,7 +776,9 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     try {
       const osmPlaces = await fetchFromOverpass(lat, lng);
       if (osmPlaces.length > 0) {
-        res.json({ source: 'openstreetmap', projectNumber: projectNumber ?? null, places: osmPlaces });
+        const payload = { source: 'openstreetmap', projectNumber: projectNumber ?? null, places: osmPlaces };
+        nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
+        res.json(payload);
         return;
       }
     } catch {
@@ -762,10 +787,15 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
 
     try {
       const nomPlaces = await fetchFromNominatim(lat, lng);
-      res.json({ source: 'nominatim', projectNumber: projectNumber ?? null, places: nomPlaces });
-    } catch (error) {
-      res.status(502).json({
-        error: error instanceof Error ? error.message : 'Could not fetch nearby emergency services.',
+      const payload = { source: 'nominatim', projectNumber: projectNumber ?? null, places: nomPlaces };
+      if (nomPlaces.length > 0) {
+        nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
+      }
+      res.json(payload);
+    } catch {
+      res.status(503).json({
+        error: 'Unable to load nearby locations right now. Please try again.',
+        code: 'UPSTREAM_UNAVAILABLE',
       });
     }
   });

@@ -2,7 +2,11 @@ import { isAndroidNativeApp, SurakshakNative } from '@/services/android/suraksha
 import type { GpsStatus, HelpCategory, LocationData, LocationSource, NearbyPlace } from '@/types/location.types';
 import { getDistanceKm } from '@/utils/location.utils';
 
-const OVERPASS_ENDPOINT = 'https://overpass-api.de/api/interpreter';
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+] as const;
+const NEARBY_CLIENT_CACHE = new Map<string, { expiresAt: number; places: NearbyPlace[] }>();
 const NEARBY_SEARCH_RADIUS_METERS = 5000;
 const NEARBY_TIMEOUT_MS = 12_000;
 
@@ -289,12 +293,24 @@ function inferCategory(
  * GOOGLE_API_KEY & GOOGLE_CLOUD_PROJECT_NUMBER), falling back to OpenStreetMap
  * Overpass API when running without the backend proxy. Never fabricates POIs.
  */
+export function clearNearbyHelpCache(): void {
+  NEARBY_CLIENT_CACHE.clear();
+}
+
 export async function fetchRealNearbyHelpPlaces(
   latitude: number,
   longitude: number,
   externalSignal?: AbortSignal,
+  radiusMeters = NEARBY_SEARCH_RADIUS_METERS,
 ): Promise<NearbyPlace[]> {
-  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude});node["emergency"="ambulance_station"](around:${NEARBY_SEARCH_RADIUS_METERS},${latitude},${longitude}););out center 50;`;
+  const isTestEnv = typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+  const cacheKey = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${radiusMeters}`;
+  const cached = !isTestEnv ? NEARBY_CLIENT_CACHE.get(cacheKey) : undefined;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.places;
+  }
+
+  const query = `[out:json][timeout:10];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 50;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
@@ -352,34 +368,61 @@ export async function fetchRealNearbyHelpPlaces(
           elements?: OverpassElement[];
         };
         if (Array.isArray(apiPayload.places)) {
+          if (apiPayload.places.length > 0) {
+            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: apiPayload.places });
+          }
           return apiPayload.places;
         }
         if (Array.isArray(apiPayload.elements)) {
-          return parseOverpassElements(apiPayload.elements);
+          const parsed = parseOverpassElements(apiPayload.elements);
+          if (parsed.length > 0) {
+            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: parsed });
+          }
+          return parsed;
         }
-      } else if (apiResponse.status !== 404 && isJsonResponse) {
+      } else if (
+        apiResponse.status !== 404 &&
+        apiResponse.status !== 502 &&
+        isJsonResponse
+      ) {
         throw new Error(`Nearby help request failed with HTTP ${apiResponse.status}`);
       }
+      // On 404, HTML-200, or 502 from backend proxy, fall through to direct Overpass mirrors
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Nearby help request failed')) {
         throw err;
       }
-      // Backend proxy not mounted (e.g., static Android APK) -> query Overpass directly
+      // Backend proxy not mounted or returned 502 -> query Overpass directly
     }
 
-    const response = await fetch(OVERPASS_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Nearby help request failed with HTTP ${response.status}`);
+    let lastHttpStatus: number | null = null;
+    for (const endpoint of OVERPASS_ENDPOINTS) {
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          lastHttpStatus = response.status;
+          continue;
+        }
+        const payload = (await response.json()) as OverpassResponse;
+        const overpassResults = parseOverpassElements(payload.elements ?? []);
+        if (overpassResults.length > 0) {
+          NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: overpassResults });
+          return overpassResults;
+        }
+        lastHttpStatus = null;
+        break;
+      } catch (err) {
+        if (controller.signal.aborted) throw err;
+      }
     }
-    const payload = (await response.json()) as OverpassResponse;
-    const overpassResults = parseOverpassElements(payload.elements ?? []);
-    if (overpassResults.length > 0) {
-      return overpassResults;
+
+    if (lastHttpStatus !== null) {
+      throw new Error(`Nearby help request failed with HTTP ${lastHttpStatus}`);
     }
 
     // Nominatim bounded fallback when Overpass returns 0 POIs

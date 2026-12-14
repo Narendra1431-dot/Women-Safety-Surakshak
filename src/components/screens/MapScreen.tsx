@@ -46,6 +46,7 @@ import {
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useRadarStore } from '@/stores/radar.store';
+import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import type {
   HelpCategory,
@@ -133,7 +134,9 @@ export function MapScreen({
   const [nearbySearch, setNearbySearch] = useState('');
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
+  const [nearbyLastUpdatedAt, setNearbyLastUpdatedAt] = useState<number | null>(null);
   const [refreshingGps, setRefreshingGps] = useState(false);
+  const nearbyRadiusMeters = useSafetySettingsStore((s) => s.nearbyHelpRadiusMeters);
 
   const refreshGps = useCallback(async (): Promise<void> => {
     setRefreshingGps(true);
@@ -160,24 +163,22 @@ export function MapScreen({
           currentLocation.latitude,
           currentLocation.longitude,
           signal,
+          nearbyRadiusMeters,
         );
         if (!signal?.aborted) {
           setNearbyAllPlaces(places);
+          setNearbyLastUpdatedAt(Date.now());
         }
-      } catch (err) {
+      } catch {
         if (signal?.aborted) return;
-        setNearbyError(
-          err instanceof Error
-            ? err.message
-            : t('location.nearbyHelpError'),
-        );
+        setNearbyError('Unable to load nearby locations right now. Please try again.');
       } finally {
         if (!signal?.aborted) {
           setNearbyLoading(false);
         }
       }
     },
-    [currentLocation, t],
+    [currentLocation, nearbyRadiusMeters],
   );
 
   useEffect(() => {
@@ -364,7 +365,7 @@ export function MapScreen({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-extrabold text-ink dark:text-off-white">
-            {viewMode === 'help' ? t('home.nearbyHelp') : t('map.title')}
+            {viewMode === 'help' ? 'Surrounding Locations' : t('map.title')}
           </h1>
           <p
             data-testid="map-gps-status"
@@ -888,6 +889,17 @@ export function MapScreen({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone/15 bg-white px-3.5 py-2.5 text-[11px] dark:border-dark-border dark:bg-charcoal">
+            <span className="font-bold text-ink dark:text-off-white">
+              Surrounding Locations ({nearbyRadiusMeters / 1000} km radius)
+            </span>
+            <span className="text-stone dark:text-dark-text-secondary">
+              {nearbyLastUpdatedAt
+                ? `${nearbyPlaces.length > 0 ? 'Nearby locations found.' : 'No nearby assistance locations found in this area.'} • Updated ${formatTimestamp(new Date(nearbyLastUpdatedAt))}`
+                : 'Uses your current GPS'}
+            </span>
+          </div>
+
           <div className="flex gap-2">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-stone" />
@@ -939,7 +951,9 @@ export function MapScreen({
             <div className="rounded-2xl border border-stone/20 bg-white p-5 text-center dark:border-dark-border dark:bg-charcoal">
               <p className="text-sm font-bold text-ink dark:text-off-white">{gpsStatusSummary}</p>
               <p className="mt-1 text-xs text-stone dark:text-dark-text-secondary">
-                {t('errors.locationServicesOff')}
+                {gpsStatus === 'permission_denied'
+                  ? 'Location permission is required to find nearby assistance.'
+                  : 'Please enable location services.'}
               </p>
               <button
                 type="button"
