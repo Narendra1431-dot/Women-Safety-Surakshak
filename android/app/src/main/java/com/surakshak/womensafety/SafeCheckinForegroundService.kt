@@ -77,7 +77,7 @@ class SafeCheckinForegroundService : Service(), LocationListener {
             val stationaryMs = if (stationarySinceMs > 0L) max(0L, now - stationarySinceMs) else 0L
             prefs.edit().putLong(KEY_STATIONARY_DURATION_MS, stationaryMs).apply()
 
-            if (stationaryEnabled && consecutiveValidFixes >= 2 && stationaryMs >= STATIONARY_THRESHOLD_MS && !reminderSentForCurrentStop) {
+            if (stationaryEnabled && stationarySinceMs > 0L && stationaryMs >= STATIONARY_THRESHOLD_MS && !reminderSentForCurrentStop) {
                 reminderSentForCurrentStop = true
                 postReminderNotification("No movement detected for 5 minutes. Confirm you are safe.")
             }

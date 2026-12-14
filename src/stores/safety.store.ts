@@ -193,6 +193,67 @@ interface SafetyStore {
   reportMotionReading: (reading: MotionReading) => void;
 }
 
+interface PersistedCheckInSnapshot {
+  checkInActive?: boolean;
+  checkInState?: CheckInState;
+  checkInSessionId?: string | null;
+  checkInIntervalMinutes?: number;
+  nextCheckInAt?: number | null;
+  checkInMissedCount?: number;
+  checkInContactIds?: string[];
+  checkInConfig?: CheckInSessionConfig;
+  stationaryState?: StationaryTrackerState;
+  stationaryAlertCount?: number;
+  activeReminderId?: string | null;
+  nextRepeatReminderAt?: number | null;
+}
+
+const persistedCheckIn = readJson<PersistedCheckInSnapshot>(
+  STORAGE_KEYS.CHECKIN_SESSION_STATE,
+  {},
+);
+
+const DEFAULT_CHECKIN_CONFIG: CheckInSessionConfig = {
+  intervalMinutes: 30,
+  stationaryDetectionEnabled: true,
+  stationaryThresholdMs: APP_CONFIG.CHECKIN_STATIONARY_THRESHOLD_MS,
+  reminderRepeatSeconds: APP_CONFIG.CHECKIN_REMINDER_REPEAT_SECONDS,
+  maxMissedReminders: APP_CONFIG.SAFE_CHECKIN_MISSED_COUNT_BEFORE_ALERT,
+  autoEscalateConsent: false,
+  consentAcceptedAt: null,
+  locationSharingEnabled: true,
+};
+
+function persistCheckInSnapshot(state: {
+  checkInActive: boolean;
+  checkInState: CheckInState;
+  checkInSessionId: string | null;
+  checkInIntervalMinutes: number;
+  nextCheckInAt: number | null;
+  checkInMissedCount: number;
+  checkInContactIds: string[];
+  checkInConfig: CheckInSessionConfig;
+  stationaryState: StationaryTrackerState;
+  stationaryAlertCount: number;
+  activeReminderId: string | null;
+  nextRepeatReminderAt: number | null;
+}): void {
+  writeJson(STORAGE_KEYS.CHECKIN_SESSION_STATE, {
+    checkInActive: state.checkInActive,
+    checkInState: state.checkInState,
+    checkInSessionId: state.checkInSessionId,
+    checkInIntervalMinutes: state.checkInIntervalMinutes,
+    nextCheckInAt: state.nextCheckInAt,
+    checkInMissedCount: state.checkInMissedCount,
+    checkInContactIds: state.checkInContactIds,
+    checkInConfig: state.checkInConfig,
+    stationaryState: state.stationaryState,
+    stationaryAlertCount: state.stationaryAlertCount,
+    activeReminderId: state.activeReminderId,
+    nextRepeatReminderAt: state.nextRepeatReminderAt,
+  });
+}
+
 export const useSafetyStore = create<SafetyStore>((set, get) => ({
   smsHistory: readJson<SMSAlertRecord[]>(STORAGE_KEYS.SMS_HISTORY, []),
   recordings: readJson<EvidenceRecordingRecord[]>(STORAGE_KEYS.EVIDENCE_RECORDING_HISTORY, []),
@@ -224,37 +285,27 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       ? localStorage.getItem(STORAGE_KEYS.CUSTOM_SOS_MESSAGE_TEMPLATE)
       : null) ?? '',
 
-  checkInActive: false,
-  checkInState: 'idle',
-  checkInSessionId: null,
-  checkInIntervalMinutes: 30,
-  nextCheckInAt: null,
-  checkInMissedCount: 0,
-  checkInContactIds: [],
-  checkInConfig: {
-    intervalMinutes: 30,
-    stationaryDetectionEnabled: true,
-    stationaryThresholdMs: APP_CONFIG.CHECKIN_STATIONARY_THRESHOLD_MS,
-    reminderRepeatSeconds: APP_CONFIG.CHECKIN_REMINDER_REPEAT_SECONDS,
-    maxMissedReminders: APP_CONFIG.SAFE_CHECKIN_MISSED_COUNT_BEFORE_ALERT,
-    autoEscalateConsent: false,
-    consentAcceptedAt: null,
-    locationSharingEnabled: true,
-  },
+  checkInActive: persistedCheckIn.checkInActive ?? false,
+  checkInState: persistedCheckIn.checkInState ?? 'idle',
+  checkInSessionId: persistedCheckIn.checkInSessionId ?? null,
+  checkInIntervalMinutes: persistedCheckIn.checkInIntervalMinutes ?? 30,
+  nextCheckInAt: persistedCheckIn.nextCheckInAt ?? null,
+  checkInMissedCount: persistedCheckIn.checkInMissedCount ?? 0,
+  checkInContactIds: persistedCheckIn.checkInContactIds ?? [],
+  checkInConfig: persistedCheckIn.checkInConfig
+    ? { ...DEFAULT_CHECKIN_CONFIG, ...persistedCheckIn.checkInConfig }
+    : DEFAULT_CHECKIN_CONFIG,
   checkInReminders: [],
   checkInEscalations: readJson<CheckInEscalationAttempt[]>(
     STORAGE_KEYS.CHECKIN_ESCALATION_HISTORY,
     [],
   ),
-  stationaryState: INITIAL_STATIONARY_STATE,
-  stationaryAlertCount: readJson<{ stationaryAlertCount?: number }>(
-    STORAGE_KEYS.CHECKIN_SESSION_STATE,
-    {},
-  ).stationaryAlertCount ?? 0,
+  stationaryState: persistedCheckIn.stationaryState ?? INITIAL_STATIONARY_STATE,
+  stationaryAlertCount: persistedCheckIn.stationaryAlertCount ?? 0,
   lastGpsRejectionReason: null,
   lastEscalationAt: null,
-  activeReminderId: null,
-  nextRepeatReminderAt: null,
+  activeReminderId: persistedCheckIn.activeReminderId ?? null,
+  nextRepeatReminderAt: persistedCheckIn.nextRepeatReminderAt ?? null,
   motionMonitoringEnabled: false,
   latestMotion: null,
 
@@ -564,26 +615,32 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   },
 
   startSafeCheckIn: (intervalMinutes, contactIds, configPatch) => {
-    const sessionId = `chk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    const sessionId = `chk_${now}_${Math.random().toString(36).slice(2, 6)}`;
     const nextConfig: CheckInSessionConfig = {
       ...get().checkInConfig,
       ...configPatch,
       intervalMinutes,
+    };
+    const nextStationary: StationaryTrackerState = {
+      ...INITIAL_STATIONARY_STATE,
+      stationarySinceMs: now,
     };
     set({
       checkInActive: true,
       checkInState: 'monitoring',
       checkInSessionId: sessionId,
       checkInIntervalMinutes: intervalMinutes,
-      nextCheckInAt: Date.now() + intervalMinutes * 60_000,
+      nextCheckInAt: now + intervalMinutes * 60_000,
       checkInMissedCount: 0,
       checkInContactIds: contactIds,
       checkInConfig: nextConfig,
-      stationaryState: INITIAL_STATIONARY_STATE,
+      stationaryState: nextStationary,
       lastGpsRejectionReason: null,
       activeReminderId: null,
       nextRepeatReminderAt: null,
     });
+    persistCheckInSnapshot(get());
     return sessionId;
   },
 
@@ -591,19 +648,23 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     const interval = get().checkInIntervalMinutes;
     const activeId = get().activeReminderId;
     const now = Date.now();
+    const active = get().checkInActive;
     set({
-      checkInState: get().checkInActive ? 'monitoring' : 'safe',
+      checkInState: active ? 'monitoring' : 'safe',
       nextCheckInAt: now + interval * 60_000,
       checkInMissedCount: 0,
       activeReminderId: null,
       nextRepeatReminderAt: null,
-      stationaryState: INITIAL_STATIONARY_STATE,
+      stationaryState: active
+        ? { ...INITIAL_STATIONARY_STATE, stationarySinceMs: now }
+        : INITIAL_STATIONARY_STATE,
       checkInReminders: activeId
         ? get().checkInReminders.map((r) =>
             r.id === activeId ? { ...r, respondedAt: now, response: 'safe' } : r,
           )
         : get().checkInReminders,
     });
+    persistCheckInSnapshot(get());
   },
 
   stopSafeCheckIn: () => {
@@ -617,6 +678,7 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       nextRepeatReminderAt: null,
       stationaryState: INITIAL_STATIONARY_STATE,
     });
+    persistCheckInSnapshot(get());
   },
 
   recordMissedCheckIn: () => {
@@ -681,8 +743,8 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
   },
 
   resetStationaryAlertCount: () => {
-    writeJson(STORAGE_KEYS.CHECKIN_SESSION_STATE, { stationaryAlertCount: 0 });
     set({ stationaryAlertCount: 0 });
+    persistCheckInSnapshot(get());
   },
 
   triggerCheckInReminder: (reason, nowMs = Date.now()) => {
@@ -713,9 +775,6 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       reason === 'repeat_reminder' ? state.checkInMissedCount + 1 : state.checkInMissedCount;
     const nextStationaryCount =
       reason === 'stationary_5min' ? state.stationaryAlertCount + 1 : state.stationaryAlertCount;
-    if (reason === 'stationary_5min') {
-      writeJson(STORAGE_KEYS.CHECKIN_SESSION_STATE, { stationaryAlertCount: nextStationaryCount });
-    }
     set({
       checkInState: 'reminder_pending',
       activeReminderId: reminder.id,
@@ -724,6 +783,7 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       stationaryAlertCount: nextStationaryCount,
       checkInReminders: [reminder, ...state.checkInReminders].slice(0, 50),
     });
+    persistCheckInSnapshot(get());
     return reminder;
   },
 
@@ -744,9 +804,12 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
         checkInMissedCount: 0,
         activeReminderId: null,
         nextRepeatReminderAt: null,
-        stationaryState: INITIAL_STATIONARY_STATE,
+        stationaryState: state.checkInActive
+          ? { ...INITIAL_STATIONARY_STATE, stationarySinceMs: nowMs }
+          : INITIAL_STATIONARY_STATE,
         checkInReminders: updatedReminders,
       });
+      persistCheckInSnapshot(get());
       return;
     }
 
@@ -757,6 +820,7 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
         nextRepeatReminderAt: null,
         checkInReminders: updatedReminders,
       });
+      persistCheckInSnapshot(get());
       return;
     }
 
@@ -772,6 +836,7 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       stationaryState: INITIAL_STATIONARY_STATE,
       checkInReminders: updatedReminders,
     });
+    persistCheckInSnapshot(get());
   },
 
   setCheckInState: (checkInState) => set({ checkInState }),

@@ -436,7 +436,53 @@ export default function App(): React.JSX.Element {
         }
       }
     }, 1000);
-    return () => window.clearInterval(timer);
+    const syncCheckInOnResume = async (): Promise<void> => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const safety = useSafetyStore.getState();
+      if (isAndroidNativeApp()) {
+        try {
+          const nativeState = await SurakshakNative.getCheckinServiceState();
+          if (nativeState.pendingAction === 'safe') {
+            safety.respondToCheckIn('safe', now);
+            return;
+          }
+          if (nativeState.pendingAction === 'help') {
+            safety.respondToCheckIn('help', now);
+            triggerCheckInEscalation('help_requested');
+            return;
+          }
+          if (nativeState.pendingAction === 'cancel') {
+            safety.respondToCheckIn('cancel', now);
+            return;
+          }
+        } catch {
+          // ignore native state sync error
+        }
+      }
+      if (safety.checkInActive && safety.tickStationaryElapsed(now)) {
+        triggerCheckInReminder('stationary_5min', now);
+      } else if (
+        safety.checkInActive &&
+        safety.checkInState === 'monitoring' &&
+        safety.nextCheckInAt &&
+        now >= safety.nextCheckInAt
+      ) {
+        triggerCheckInReminder('interval_elapsed', now);
+      }
+    };
+
+    void syncCheckInOnResume();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', syncCheckInOnResume);
+    }
+
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', syncCheckInOnResume);
+      }
+    };
   }, [
     checkInActive,
     checkInState,
