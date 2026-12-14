@@ -311,7 +311,12 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
             <button
               key={lang.code}
               type="button"
-              onClick={() => void changeLanguage(lang.code)}
+              onClick={() => {
+                void changeLanguage(lang.code);
+                if (!isGuest) {
+                  updateProfile({ language: lang.code });
+                }
+              }}
               className={`rounded-xl border py-2.5 text-xs font-bold transition cursor-pointer ${
                 currentLang === lang.code
                   ? 'border-shakti-purple bg-shakti-purple text-white'

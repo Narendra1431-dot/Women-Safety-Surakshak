@@ -1,6 +1,17 @@
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import type { Language } from '@/types/user.types';
 
-export type FakeCallLanguage = 'en' | 'te';
+export type FakeCallLanguage = Language;
+
+export type FakeCallAvatarState =
+  | 'IDLE'
+  | 'INCOMING'
+  | 'ANSWERED'
+  | 'LISTENING'
+  | 'THINKING'
+  | 'SPEAKING'
+  | 'MUTED'
+  | 'ENDED';
 
 export interface FakeCallVoiceProfile {
   id: 'calm_guardian' | 'firm_family' | 'reassuring_friend';
@@ -10,9 +21,9 @@ export interface FakeCallVoiceProfile {
 }
 
 export const FAKE_CALL_VOICE_PROFILES: readonly FakeCallVoiceProfile[] = [
-  { id: 'calm_guardian', label: 'Calm Guardian', pitch: 1.0, rate: 0.96 },
-  { id: 'firm_family', label: 'Firm Family', pitch: 0.88, rate: 1.02 },
-  { id: 'reassuring_friend', label: 'Reassuring Friend', pitch: 1.1, rate: 0.98 },
+  { id: 'calm_guardian', label: 'Calm Guardian', pitch: 1.08, rate: 0.96 },
+  { id: 'firm_family', label: 'Firm Family', pitch: 0.96, rate: 1.0 },
+  { id: 'reassuring_friend', label: 'Reassuring Friend', pitch: 1.14, rate: 0.98 },
 ];
 
 export function nextVoiceProfile(currentId: FakeCallVoiceProfile['id']): FakeCallVoiceProfile {
@@ -28,47 +39,107 @@ export interface FakeCallTurn {
 }
 
 export interface FakeCallSessionContext {
+  sessionId: string;
   language: FakeCallLanguage;
   callerName: string;
   turnIndex: number;
+  greetingPlayed: boolean;
   lastCallerLine: string;
+  usedReplyKeys: string[];
+  silenceRetries: number;
+  maxSilenceRetries: number;
+  dialogueState: FakeCallAvatarState;
 }
 
-const SCRIPTED_LINES: Record<
+type ReplyKey =
+  | 'identityReply'
+  | 'travelCheck'
+  | 'homeReassurance'
+  | 'transitSafety'
+  | 'arrivalSoon'
+  | 'unsafeGuidance'
+  | 'generalFollowUp'
+  | 'silencePrompt1'
+  | 'silencePrompt2'
+  | 'offlineFallback';
+
+const SCRIPTED_DIALOGUE: Record<
   FakeCallLanguage,
   {
     greeting: (caller: string) => string;
-    whereCheck: string;
-    reassurance: string;
-    arrivalSoon: string;
-    silencePrompt: string;
-    offlineFallback: string;
+    replies: Record<ReplyKey, (caller: string) => string>;
   }
 > = {
   en: {
     greeting: (caller) =>
-      `Hello? It's ${caller}. Where have you reached right now? I am waiting near the main gate.`,
-    whereCheck:
-      'Okay, stay on the line with me. Keep walking toward the lit main road, I can see your route.',
-    reassurance:
-      'Good, do not hang up. Share the cab or auto number with me if you get in, I am right here.',
-    arrivalSoon:
-      'I am just two minutes away from the junction now. Keep talking to me until you reach.',
-    silencePrompt: 'Hello? Can you hear me? Just say yes if you are still walking.',
-    offlineFallback:
-      'I can hear you clearly. Keep your phone in your hand and stay on this line with me.',
+      `Hi, it's ${caller}. Where are you right now? Are you outside?`,
+    replies: {
+      identityReply: (caller) => `It's ${caller}, your friend. Are you outside right now?`,
+      travelCheck: () => 'Okay, where are you going? Are you feeling safe?',
+      homeReassurance: () => "That's good. Stay on the line and let me know when you reach home.",
+      transitSafety: () =>
+        'Got it. Share the auto or cab number out loud so people around hear you are on a call.',
+      arrivalSoon: () => 'I am just two minutes away from the main gate. Keep talking to me.',
+      unsafeGuidance: () =>
+        'Stay on the line with me. Walk toward a well-lit shop or main road right now.',
+      generalFollowUp: () =>
+        'I am right here on the phone with you. Keep walking steadily and tell me what you see ahead.',
+      silencePrompt1: () => 'Hello? Can you hear me? Say yes if you are still walking.',
+      silencePrompt2: () => 'I am still on the line with you. Tap a reply or keep walking safely.',
+      offlineFallback: () =>
+        'I can hear you. Keep your phone in your hand and stay on this line with me.',
+    },
   },
   te: {
     greeting: (caller) =>
-      `హలో? నేను ${caller} మాట్లాడుతున్నాను. నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు? నేను మెయిన్ గేట్ దగ్గర వేచి ఉన్నాను.`,
-    whereCheck:
-      'సరే, నాతో లైన్‌లోనే ఉండు. వెలుతురు ఉన్న మెయిన్ రోడ్ వైపు నడుస్తూ ఉండు, నేను దగ్గరలోనే ఉన్నాను.',
-    reassurance:
-      'పర్వాలేదు, ఫోన్ కట్ చేయకు. ఏదైనా ఆటో లేదా క్యాబ్ ఎక్కితే నంబర్ చెప్పు, నేను లైన్‌లో ఉన్నాను.',
-    arrivalSoon:
-      'నేను ఇంకా రెండు నిమిషాల్లో జంక్షన్ దగ్గరకు వస్తున్నాను. నువ్వు చేరే వరకు మాట్లాడుతూ ఉండు.',
-    silencePrompt: 'హలో? నా మాట వినిపిస్తుందా? నువ్వు నడుస్తుంటే సరే అని చెప్పు.',
-    offlineFallback: 'నీ మాట స్పష్టంగా వినిపిస్తోంది. ఫోన్ చేతిలోనే ఉంచుకుని నాతో మాట్లాడుతూ ఉండు.',
+      `హలో, నేను ${caller} మాట్లాడుతున్నాను. నువ్వు ఇప్పుడు ఎక్కడ ఉన్నావు? బయట ఉన్నావా?`,
+    replies: {
+      identityReply: (caller) => `నేను ${caller} ని. నువ్వు ఇప్పుడు బయట ఉన్నావా?`,
+      travelCheck: () => 'సరే, ఎక్కడికి వెళ్తున్నావు? నువ్వు సురక్షితంగా ఉన్నావా?',
+      homeReassurance: () => 'మంచిది. ఇంటికి చేరే వరకు లైన్‌లోనే ఉండు, చేరిన తర్వాత చెప్పు.',
+      transitSafety: () =>
+        'సరే, ఆటో లేదా క్యాబ్ నంబర్ గట్టిగా చెప్పు, నేను లైన్‌లో వింటున్నాను.',
+      arrivalSoon: () => 'నేను ఇంకా రెండు నిమిషాల్లో మెయిన్ గేట్ దగ్గరకు వస్తున్నాను. మాట్లాడుతూ ఉండు.',
+      unsafeGuidance: () =>
+        'భయపడకు, నాతో లైన్‌లోనే ఉండు. వెలుతురు ఉన్న దుకాణం లేదా మెయిన్ రోడ్ వైపు నడువు.',
+      generalFollowUp: () =>
+        'నేను నీతో ఫోన్‌లోనే ఉన్నాను. జాగ్రత్తగా నడుస్తూ ముందు ఏముందో చెప్పు.',
+      silencePrompt1: () => 'హలో? నా మాట వినిపిస్తుందా? నడుస్తుంటే సరే అని చెప్పు.',
+      silencePrompt2: () => 'నేను ఇంకా లైన్‌లోనే ఉన్నాను. సురక్షితంగా నడుస్తూ ఉండు.',
+      offlineFallback: () => 'నీ మాట వినిపిస్తోంది. ఫోన్ చేతిలోనే ఉంచుకుని నాతో మాట్లాడుతూ ఉండు.',
+    },
+  },
+  hi: {
+    greeting: (caller) =>
+      `हेलो, मैं ${caller} बोल रही हूँ। तुम अभी कहाँ हो? क्या तुम बाहर हो?`,
+    replies: {
+      identityReply: (caller) => `मैं ${caller} हूँ। क्या तुम अभी बाहर हो?`,
+      travelCheck: () => 'ठीक है, तुम कहाँ जा रही हो? क्या तुम सुरक्षित हो?',
+      homeReassurance: () => 'अच्छी बात है। घर पहुँचने पर मुझे बताना, मैं लाइन पर हूँ।',
+      transitSafety: () => 'ऑटो या कैब का नंबर ज़ोर से बताओ, मैं सुन रही हूँ।',
+      arrivalSoon: () => 'मैं बस दो मिनट में मेन गेट पर पहुँच रही हूँ। बात करती रहो।',
+      unsafeGuidance: () => 'लाइन पर बनी रहो। अभी किसी रोशनी वाली दुकान या मुख्य सड़क की ओर चलो।',
+      generalFollowUp: () => 'मैं तुम्हारे साथ कॉल पर हूँ। आराम से चलते हुए बताओ आगे क्या दिख रहा है।',
+      silencePrompt1: () => 'हेलो? क्या मेरी आवाज़ आ रही है? हाँ बोलो।',
+      silencePrompt2: () => 'मैं अभी भी कॉल पर हूँ। सुरक्षित चलते रहो।',
+      offlineFallback: () => 'मुझे आवाज़ आ रही है। फ़ोन हाथ में रखो और बात करती रहो।',
+    },
+  },
+  mr: {
+    greeting: (caller) =>
+      `हॅलो, मी ${caller} बोलतेय. तू आत्ता कुठे आहेस? बाहेर आहेस का?`,
+    replies: {
+      identityReply: (caller) => `मी ${caller} बोलतेय. तू आत्ता बाहेर आहेस का?`,
+      travelCheck: () => 'ठीक आहे, तू कुठे जात आहेस? तू सुरक्षित आहेस का?',
+      homeReassurance: () => 'छान. घरी पोहोचल्यावर मला कळव, मी लाईनवर आहे.',
+      transitSafety: () => 'रिक्षा किंवा कॅबचा नंबर मोठ्याने सांग, मी ऐकत आहे.',
+      arrivalSoon: () => 'मी दोन मिनिटांत मुख्य गेटजवळ येत आहे. बोलत राहा.',
+      unsafeGuidance: () => 'माझ्यासोबत लाईनवर राहा. उजेड असलेल्या दुकानाकडे किंवा मुख्य रस्त्याकडे चालत राहा.',
+      generalFollowUp: () => 'मी तुझ्यासोबत कॉलवर आहे. सावकाश चालत राहा आणि पुढे काय दिसते ते सांग.',
+      silencePrompt1: () => 'हॅलो? माझा आवाज येतोय का? होय म्हण.',
+      silencePrompt2: () => 'मी अजूनही कॉलवर आहे. सुरक्षित चालत राहा.',
+      offlineFallback: () => 'तुझा आवाज येतोय. फोन हातात ठेव आणि बोलत राहा.',
+    },
   },
 };
 
@@ -77,47 +148,117 @@ export function createFakeCallContext(
   language: FakeCallLanguage = 'en',
 ): FakeCallSessionContext {
   return {
+    sessionId: `fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     language,
     callerName,
     turnIndex: 0,
+    greetingPlayed: false,
     lastCallerLine: '',
+    usedReplyKeys: [],
+    silenceRetries: 0,
+    maxSilenceRetries: 2,
+    dialogueState: 'INCOMING',
   };
+}
+
+function pickUnusedKey(candidates: ReplyKey[], used: string[]): ReplyKey {
+  for (const key of candidates) {
+    if (!used.includes(key)) return key;
+  }
+  // If all candidates were used, pick one that is NOT the very last key used
+  const lastKey = used[used.length - 1];
+  return candidates.find((k) => k !== lastKey) ?? candidates[0]!;
 }
 
 export function generateNextCallerResponse(
   ctx: FakeCallSessionContext,
   userUtterance: string | null,
   options?: { isSilenceTimeout?: boolean; isOffline?: boolean },
-): { line: string; nextContext: FakeCallSessionContext } {
-  const pack = SCRIPTED_LINES[ctx.language];
-  let line: string;
+): { line: string | null; nextContext: FakeCallSessionContext } {
+  const pack = SCRIPTED_DIALOGUE[ctx.language] ?? SCRIPTED_DIALOGUE.en;
 
-  if (ctx.turnIndex === 0 && userUtterance === null && !options?.isSilenceTimeout) {
-    line = pack.greeting(ctx.callerName);
-  } else if (options?.isSilenceTimeout) {
-    line = pack.silencePrompt;
-  } else if (options?.isOffline && !userUtterance) {
-    line = pack.offlineFallback;
-  } else {
-    const text = (userUtterance ?? '').toLowerCase();
-    if (/cab|auto|bus|metro|rickshaw|ఆటో|క్యాబ్|బస్సు/.test(text)) {
-      line = pack.reassurance;
-    } else if (/near|gate|reach|minute|coming|దగ్గర|వస్తున్నా|గేట్/.test(text)) {
-      line = pack.arrivalSoon;
-    } else if (/where|location|here|walking|ఎక్కడ|నడుస్తున్నా/.test(text)) {
-      line = pack.whereCheck;
-    } else {
-      const cycle = [pack.whereCheck, pack.reassurance, pack.arrivalSoon];
-      line = cycle[ctx.turnIndex % cycle.length]!;
-    }
+  // Strictly one greeting per call session
+  if (!ctx.greetingPlayed && userUtterance === null && !options?.isSilenceTimeout) {
+    const line = pack.greeting(ctx.callerName);
+    return {
+      line,
+      nextContext: {
+        ...ctx,
+        turnIndex: ctx.turnIndex + 1,
+        greetingPlayed: true,
+        lastCallerLine: line,
+      },
+    };
   }
+
+  // Silence timeout handling: max 2 gentle prompts, never repeat endlessly
+  if (options?.isSilenceTimeout) {
+    if (ctx.silenceRetries >= ctx.maxSilenceRetries) {
+      return {
+        line: null,
+        nextContext: {
+          ...ctx,
+          dialogueState: 'LISTENING',
+        },
+      };
+    }
+    const key: ReplyKey = ctx.silenceRetries === 0 ? 'silencePrompt1' : 'silencePrompt2';
+    const line = pack.replies[key](ctx.callerName);
+    return {
+      line,
+      nextContext: {
+        ...ctx,
+        turnIndex: ctx.turnIndex + 1,
+        silenceRetries: ctx.silenceRetries + 1,
+        lastCallerLine: line,
+        usedReplyKeys: [...ctx.usedReplyKeys, key],
+      },
+    };
+  }
+
+  if (options?.isOffline && !userUtterance) {
+    const line = pack.replies.offlineFallback(ctx.callerName);
+    return {
+      line,
+      nextContext: {
+        ...ctx,
+        turnIndex: ctx.turnIndex + 1,
+        lastCallerLine: line,
+        usedReplyKeys: [...ctx.usedReplyKeys, 'offlineFallback'],
+      },
+    };
+  }
+
+  const text = (userUtterance ?? '').toLowerCase();
+  let candidates: ReplyKey[];
+
+  if (/who|name|kaun|kon|evaru|ఎవరు|कौन/.test(text)) {
+    candidates = ['identityReply', 'travelCheck', 'generalFollowUp'];
+  } else if (/home|house|reach|arrived|ఇంటి|घर|घरी/.test(text)) {
+    candidates = ['homeReassurance', 'arrivalSoon', 'generalFollowUp'];
+  } else if (/scared|follow|help|unsafe|danger|భయం|సహాయం|डर|मदद/.test(text)) {
+    candidates = ['unsafeGuidance', 'arrivalSoon', 'travelCheck'];
+  } else if (/cab|auto|bus|metro|rickshaw|train|ఆటో|క్యాబ్|బస్సు|ऑटो/.test(text)) {
+    candidates = ['transitSafety', 'homeReassurance', 'arrivalSoon'];
+  } else if (/travel|outside|walking|way|going|yes|yeah|ప్రయాణం|బయట|అవును|हाँ|हो/.test(text)) {
+    candidates = ['travelCheck', 'arrivalSoon', 'homeReassurance', 'generalFollowUp'];
+  } else if (/near|gate|minute|coming|దగ్గర|వస్తున్నా|గేట్|पास/.test(text)) {
+    candidates = ['arrivalSoon', 'homeReassurance', 'generalFollowUp'];
+  } else {
+    candidates = ['travelCheck', 'homeReassurance', 'arrivalSoon', 'generalFollowUp'];
+  }
+
+  const chosenKey = pickUnusedKey(candidates, ctx.usedReplyKeys);
+  const line = pack.replies[chosenKey](ctx.callerName);
 
   return {
     line,
     nextContext: {
       ...ctx,
       turnIndex: ctx.turnIndex + 1,
+      silenceRetries: 0,
       lastCallerLine: line,
+      usedReplyKeys: [...ctx.usedReplyKeys, chosenKey],
     },
   };
 }
@@ -131,7 +272,12 @@ export async function speakFakeCallLine(
   if (muted) return { spoken: false };
   if (isAndroidNativeApp()) {
     try {
-      const res = await SurakshakNative.speakText({ text, lang: language });
+      const res = await SurakshakNative.speakText({
+        text,
+        lang: language,
+        rate: voiceProfile?.rate ?? 0.98,
+        queueMode: 'flush',
+      });
       return { spoken: res.queued };
     } catch (err) {
       return { spoken: false, error: err instanceof Error ? err.message : 'TTS failed' };
@@ -141,9 +287,16 @@ export async function speakFakeCallLine(
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = language === 'te' ? 'te-IN' : 'en-IN';
+      utter.lang =
+        language === 'te'
+          ? 'te-IN'
+          : language === 'hi'
+            ? 'hi-IN'
+            : language === 'mr'
+              ? 'mr-IN'
+              : 'en-IN';
       utter.rate = voiceProfile?.rate ?? 0.98;
-      utter.pitch = voiceProfile?.pitch ?? 1.0;
+      utter.pitch = voiceProfile?.pitch ?? 1.08;
       window.speechSynthesis.speak(utter);
       return { spoken: true };
     } catch {
@@ -155,6 +308,8 @@ export async function speakFakeCallLine(
 
 export async function stopFakeCallAudio(): Promise<void> {
   if (isAndroidNativeApp()) {
+    await SurakshakNative.stopSpeaking().catch(() => undefined);
+    await SurakshakNative.stopSpeechRecognition().catch(() => undefined);
     await SurakshakNative.releaseAudioResources().catch(() => undefined);
     return;
   }

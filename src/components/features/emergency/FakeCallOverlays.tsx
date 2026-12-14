@@ -16,6 +16,7 @@ import { isAndroidNativeApp, SurakshakNative } from '@/services/android/suraksha
 import {
   createFakeCallContext,
   FAKE_CALL_VOICE_PROFILES,
+  type FakeCallAvatarState,
   type FakeCallLanguage,
   type FakeCallSessionContext,
   type FakeCallTurn,
@@ -149,6 +150,112 @@ export function FakeCallScheduler({
   );
 }
 
+function FakeCallFemaleAvatar({
+  state,
+  callerName,
+}: {
+  state: FakeCallAvatarState;
+  callerName: string;
+}): React.JSX.Element {
+  const isSpeaking = state === 'SPEAKING';
+  const isListening = state === 'LISTENING';
+  const isMuted = state === 'MUTED';
+
+  return (
+    <div
+      data-testid="fakecall-avatar"
+      data-avatar-state={state}
+      className="relative mx-auto mt-3 flex flex-col items-center"
+    >
+      <div
+        className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-b from-purple-500/30 to-indigo-900/60 ring-4 transition-all ${
+          isSpeaking
+            ? 'ring-emerald-400 shadow-[0_0_24px_rgba(52,211,153,0.45)]'
+            : isListening
+              ? 'ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.4)]'
+              : 'ring-white/20'
+        }`}
+      >
+        {isListening && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-full border-2 border-sky-400 animate-ping opacity-45"
+          />
+        )}
+        {/* Consistent female portrait SVG with state-driven expression & lip sync */}
+        <svg viewBox="0 0 96 96" className="h-20 w-20" aria-label={callerName}>
+          {/* Hair back */}
+          <path
+            d="M22 44 C22 20, 74 20, 74 44 L76 74 C76 78, 66 80, 48 80 C30 80, 20 78, 20 74 Z"
+            fill="#1e1b4b"
+          />
+          {/* Shoulders */}
+          <path d="M24 88 C26 70, 70 70, 72 88 Z" fill="#6d28d9" />
+          {/* Face */}
+          <ellipse cx="48" cy="46" rx="19" ry="22" fill="#f3c6a5" />
+          {/* Hair bangs */}
+          <path d="M29 38 C32 22, 64 22, 67 38 C60 30, 36 30, 29 38 Z" fill="#1e1b4b" />
+          {/* Eyes */}
+          <circle cx="41" cy="44" r="2.2" fill="#1f2937" />
+          <circle cx="55" cy="44" r="2.2" fill="#1f2937" />
+          {/* Eyebrows (raised slightly when listening/thinking) */}
+          <path
+            d={isListening ? 'M36 38 Q41 35 45 38' : 'M36 39 Q41 38 45 39'}
+            stroke="#1e1b4b"
+            strokeWidth="1.6"
+            fill="none"
+            strokeLinecap="round"
+          />
+          <path
+            d={isListening ? 'M51 38 Q55 35 60 38' : 'M51 39 Q55 38 60 39'}
+            stroke="#1e1b4b"
+            strokeWidth="1.6"
+            fill="none"
+            strokeLinecap="round"
+          />
+          {/* Mouth: animated ellipse ONLY when SPEAKING, soft smile otherwise */}
+          {isSpeaking ? (
+            <ellipse
+              cx="48"
+              cy="56"
+              rx="4.8"
+              ry="3.4"
+              fill="#9f1239"
+              className="animate-pulse"
+            />
+          ) : (
+            <path
+              d={isMuted ? 'M43 56 L53 56' : 'M42 55 Q48 59 54 55'}
+              stroke="#9f1239"
+              strokeWidth="2"
+              fill="none"
+              strokeLinecap="round"
+            />
+          )}
+        </svg>
+      </div>
+      <span
+        data-testid="fakecall-avatar-label"
+        className="mt-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/80"
+      >
+        {state === 'SPEAKING'
+          ? 'Speaking'
+          : state === 'LISTENING'
+            ? 'Listening'
+            : state === 'THINKING'
+              ? 'Thinking'
+              : state === 'MUTED'
+                ? 'Mic Muted'
+                : state === 'INCOMING'
+                  ? 'Incoming'
+                  : state === 'ENDED'
+                    ? 'Ended'
+                    : 'Connected'}
+      </span>
+    </div>
+  );
+}
+
 interface IncomingCallOverlayProps {
   visible: boolean;
   callerName: string;
@@ -174,12 +281,18 @@ export function IncomingCallOverlay({
   const [voiceProfile, setVoiceProfile] = useState<FakeCallVoiceProfile>(FAKE_CALL_VOICE_PROFILES[0]!);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [turns, setTurns] = useState<FakeCallTurn[]>([]);
+  const [avatarState, setAvatarState] = useState<FakeCallAvatarState>('IDLE');
 
   const ctxRef = useRef<FakeCallSessionContext>(createFakeCallContext(callerName, 'en'));
   const silenceTimerRef = useRef<number | null>(null);
   const autoListenTimerRef = useRef<number | null>(null);
+  const speakTimerRef = useRef<number | null>(null);
   const voiceHoldTimerRef = useRef<number | null>(null);
   const activeCallRef = useRef(false);
+  const endedOnceRef = useRef(false);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const webRecRef = useRef<any>(null);
+  const nativeHandlesRef = useRef<Array<{ remove: () => Promise<void> }>>([]);
 
   const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
@@ -190,34 +303,67 @@ export function IncomingCallOverlay({
       window.clearTimeout(autoListenTimerRef.current);
       autoListenTimerRef.current = null;
     }
+    if (speakTimerRef.current !== null) {
+      window.clearTimeout(speakTimerRef.current);
+      speakTimerRef.current = null;
+    }
     if (voiceHoldTimerRef.current !== null) {
       window.clearTimeout(voiceHoldTimerRef.current);
       voiceHoldTimerRef.current = null;
     }
   }, []);
 
-  const endCallCleanup = useCallback(() => {
+  const cleanupListenersAndRec = useCallback(() => {
+    const handles = nativeHandlesRef.current.splice(0);
+    for (const h of handles) {
+      void h.remove().catch(() => undefined);
+    }
+    if (webRecRef.current) {
+      try {
+        webRecRef.current.onresult = null;
+        webRecRef.current.onerror = null;
+        webRecRef.current.onend = null;
+        webRecRef.current.abort?.();
+        webRecRef.current.stop?.();
+      } catch {
+        // ignore
+      }
+      webRecRef.current = null;
+    }
+  }, []);
+
+  const endFakeCallSession = useCallback(() => {
     activeCallRef.current = false;
     clearTimers();
+    cleanupListenersAndRec();
     setIsListening(false);
+    setAvatarState('ENDED');
     void stopFakeCallAudio();
-    onDecline();
-  }, [clearTimers, onDecline]);
+    if (!endedOnceRef.current) {
+      endedOnceRef.current = true;
+      onDecline();
+    }
+  }, [clearTimers, cleanupListenersAndRec, onDecline]);
 
   useEffect(() => {
     if (!visible) {
       activeCallRef.current = false;
+      endedOnceRef.current = false;
       clearTimers();
+      cleanupListenersAndRec();
       setAnswered(false);
       setElapsed(0);
       setTurns([]);
       setStatusNote(null);
       setIsListening(false);
+      setAvatarState('IDLE');
       void stopFakeCallAudio();
       return;
     }
+    endedOnceRef.current = false;
+    setAvatarState('INCOMING');
     ctxRef.current = createFakeCallContext(callerName, language);
-  }, [visible, callerName, language, clearTimers]);
+  }, [visible, callerName, language, clearTimers, cleanupListenersAndRec]);
 
   useEffect(() => {
     if (!visible || !answered) return;
@@ -234,8 +380,19 @@ export function IncomingCallOverlay({
       userText: string | null,
       options?: { isSilenceTimeout?: boolean; isOffline?: boolean },
     ) => {
+      if (!activeCallRef.current) return;
+      const sessionId = ctxRef.current.sessionId;
+      setAvatarState('THINKING');
+
       const { line, nextContext } = generateNextCallerResponse(ctxRef.current, userText, options);
       ctxRef.current = nextContext;
+
+      if (!line) {
+        // Max silence retries reached -> wait quietly in LISTENING/ANSWERED without repeating
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        return;
+      }
+
       setTurns((prev) => [
         ...prev,
         {
@@ -245,19 +402,30 @@ export function IncomingCallOverlay({
           timestamp: Date.now(),
         },
       ]);
+
       if (!isMuted) {
+        setAvatarState('SPEAKING');
         const res = await speakFakeCallLine(line, nextContext.language, isMuted, voiceProfile);
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         if (!res.spoken && res.error) {
           setStatusNote(`${res.error} (showing on-screen dialogue)`);
         }
+        if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
+        speakTimerRef.current = window.setTimeout(() => {
+          if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+          setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        }, 2000);
+      } else {
+        setAvatarState('MUTED');
       }
+
       // Automatically activate speech recognition after caller finishes speaking
       if (activeCallRef.current && !isMuted) {
         if (autoListenTimerRef.current !== null) {
           window.clearTimeout(autoListenTimerRef.current);
         }
         autoListenTimerRef.current = window.setTimeout(() => {
-          if (activeCallRef.current) {
+          if (activeCallRef.current && ctxRef.current.sessionId === sessionId) {
             void startListeningRef.current();
           }
         }, 2200);
@@ -268,7 +436,9 @@ export function IncomingCallOverlay({
 
   const handleUserSpeech = useCallback(
     (spokenText: string) => {
+      if (!activeCallRef.current) return;
       clearTimers();
+      cleanupListenersAndRec();
       setIsListening(false);
       setTurns((prev) => [
         ...prev,
@@ -282,38 +452,50 @@ export function IncomingCallOverlay({
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       void pushCallerTurn(spokenText, { isOffline });
     },
-    [clearTimers, pushCallerTurn],
+    [clearTimers, cleanupListenersAndRec, pushCallerTurn],
   );
 
   const startListening = useCallback(async () => {
+    if (!activeCallRef.current) return;
+    const sessionId = ctxRef.current.sessionId;
     clearTimers();
+    cleanupListenersAndRec();
     setStatusNote(null);
 
     if (isAndroidNativeApp()) {
       const perm = await SurakshakNative.requestMicrophonePermission();
+      if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
       if (!perm.granted) {
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
         setStatusNote('Microphone permission denied. Use quick reply or offline dialogue.');
         return;
       }
       setIsListening(true);
+      setAvatarState('LISTENING');
       const resHandle = await SurakshakNative.addListener('onSpeechResult', (ev) => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         if (ev.isFinal && ev.text.trim()) {
-          void resHandle.remove();
-          void errHandle.remove();
+          cleanupListenersAndRec();
           handleUserSpeech(ev.text.trim());
         }
       });
       const errHandle = await SurakshakNative.addListener('onSpeechError', () => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         setIsListening(false);
-        void resHandle.remove();
-        void errHandle.remove();
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        cleanupListenersAndRec();
         void pushCallerTurn(null, { isSilenceTimeout: true });
       });
+      nativeHandlesRef.current.push(resHandle, errHandle);
       const startRes = await SurakshakNative.startSpeechRecognition({ lang: language });
+      if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) {
+        cleanupListenersAndRec();
+        return;
+      }
       if (!startRes.started) {
         setIsListening(false);
-        void resHandle.remove();
-        void errHandle.remove();
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        cleanupListenersAndRec();
         setStatusNote(
           startRes.error === 'microphone_permission_denied'
             ? 'Microphone permission denied.'
@@ -322,7 +504,9 @@ export function IncomingCallOverlay({
         return;
       }
       silenceTimerRef.current = window.setTimeout(() => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         setIsListening(false);
+        cleanupListenersAndRec();
         void SurakshakNative.stopSpeechRecognition().catch(() => undefined);
         void pushCallerTurn(null, { isSilenceTimeout: true });
       }, 7000);
@@ -334,33 +518,50 @@ export function IncomingCallOverlay({
       (window as unknown as Record<string, unknown>).SpeechRecognition ??
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
     if (typeof SpeechRec !== 'function') {
-      setStatusNote('Browser speech recognition unavailable. Tap a quick reply or Repeat.');
+      setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+      setStatusNote('Browser speech recognition unavailable. Tap Quick Reply or Repeat.');
       return;
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rec = new (SpeechRec as any)();
-      rec.lang = language === 'te' ? 'te-IN' : 'en-IN';
+      webRecRef.current = rec;
+      rec.lang =
+        language === 'te'
+          ? 'te-IN'
+          : language === 'hi'
+            ? 'hi-IN'
+            : language === 'mr'
+              ? 'mr-IN'
+              : 'en-IN';
       rec.interimResults = false;
       rec.maxAlternatives = 1;
       setIsListening(true);
+      setAvatarState('LISTENING');
       rec.onresult = (event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         const transcript = event.results?.[0]?.[0]?.transcript?.trim();
         if (transcript) {
           handleUserSpeech(transcript);
         }
       };
       rec.onerror = () => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
         setIsListening(false);
-        setStatusNote('Could not capture voice; tap Repeat or continue with simulated lines.');
+        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+        setStatusNote('Could not capture voice; tap Repeat or Quick Reply.');
       };
-      rec.onend = () => setIsListening(false);
+      rec.onend = () => {
+        if (!activeCallRef.current) return;
+        setIsListening(false);
+      };
       rec.start();
     } catch {
       setIsListening(false);
+      setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
       setStatusNote('Microphone unavailable.');
     }
-  }, [clearTimers, handleUserSpeech, language, pushCallerTurn]);
+  }, [clearTimers, cleanupListenersAndRec, handleUserSpeech, isMuted, language, pushCallerTurn]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
@@ -368,7 +569,9 @@ export function IncomingCallOverlay({
 
   const handleAccept = (): void => {
     activeCallRef.current = true;
+    endedOnceRef.current = false;
     setAnswered(true);
+    setAvatarState('ANSWERED');
     onAnswer();
     ctxRef.current = createFakeCallContext(callerName, language);
     void pushCallerTurn(null);
@@ -398,7 +601,8 @@ export function IncomingCallOverlay({
   };
 
   const toggleLanguage = (): void => {
-    const nextLang: FakeCallLanguage = language === 'en' ? 'te' : 'en';
+    const order: FakeCallLanguage[] = ['en', 'te', 'hi', 'mr'];
+    const nextLang = order[(order.indexOf(language) + 1) % order.length] ?? 'en';
     setLanguage(nextLang);
     ctxRef.current = { ...ctxRef.current, language: nextLang };
   };
@@ -419,9 +623,7 @@ export function IncomingCallOverlay({
         <p className="mt-2 text-xs font-medium uppercase tracking-widest text-emerald-400">
           {answered ? t('emergency.inCall') : t('emergency.incomingCall')}
         </p>
-        <div className="mx-auto mt-4 flex h-20 w-20 items-center justify-center rounded-full bg-white/10 text-3xl font-bold ring-4 ring-white/15">
-          {callerName.slice(0, 1).toUpperCase()}
-        </div>
+        <FakeCallFemaleAvatar state={avatarState} callerName={callerName} />
         <h2 className="mt-3 text-2xl font-bold">{callerName}</h2>
         <p className="mt-1 text-xs text-white/70 tabular-nums">
           {answered ? `${callerNumber} • ${formatSecondsAsClock(elapsed)}` : callerNumber}
@@ -455,7 +657,18 @@ export function IncomingCallOverlay({
           <div className="grid w-full grid-cols-4 gap-2 text-[11px]">
             <button
               type="button"
-              onClick={() => setIsMuted((m) => !m)}
+              onClick={() => {
+                setIsMuted((m) => {
+                  const next = !m;
+                  if (next) {
+                    void stopFakeCallAudio();
+                    setAvatarState('MUTED');
+                  } else if (activeCallRef.current) {
+                    setAvatarState('ANSWERED');
+                  }
+                  return next;
+                });
+              }}
               className={`flex flex-col items-center gap-1 rounded-xl py-2.5 cursor-pointer ${
                 isMuted ? 'bg-amber-500/30 text-amber-200' : 'bg-white/10 text-white'
               }`}
@@ -495,7 +708,7 @@ export function IncomingCallOverlay({
               onClick={toggleLanguage}
               className="flex flex-col items-center justify-center gap-1 rounded-xl bg-white/10 py-2.5 font-bold text-white cursor-pointer"
             >
-              {language === 'en' ? 'EN' : 'తెలుగు'}
+              {language === 'en' ? 'EN' : language === 'te' ? 'తెలుగు' : language === 'hi' ? 'हिन्दी' : 'मराठी'}
               <span className="text-[10px] font-normal opacity-75">Lang</span>
             </button>
           </div>
@@ -532,7 +745,7 @@ export function IncomingCallOverlay({
 
           <button
             type="button"
-            onClick={endCallCleanup}
+            onClick={endFakeCallSession}
             aria-label={t('emergency.endCall')}
             className="flex h-16 w-16 items-center justify-center rounded-full bg-error-red text-white shadow-lg cursor-pointer"
           >
@@ -543,7 +756,7 @@ export function IncomingCallOverlay({
         <div className="flex w-full max-w-xs items-center justify-around">
           <button
             type="button"
-            onClick={endCallCleanup}
+            onClick={endFakeCallSession}
             className="flex flex-col items-center gap-2 cursor-pointer"
           >
             <span className="flex h-16 w-16 items-center justify-center rounded-full bg-error-red text-white shadow-lg">

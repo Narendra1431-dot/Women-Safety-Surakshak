@@ -22,6 +22,7 @@ interface AuthStore {
     phone?: string;
     city?: string;
     state?: string;
+    language?: Language;
     profilePhotoDataUrl?: string;
   }) => { ok: boolean; error?: string };
   setGuest: (isGuest: boolean) => void;

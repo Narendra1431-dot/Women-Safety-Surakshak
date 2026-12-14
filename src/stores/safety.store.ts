@@ -75,6 +75,7 @@ interface SafetyStore {
   checkInReminders: CheckInReminderRecord[];
   checkInEscalations: CheckInEscalationAttempt[];
   stationaryState: StationaryTrackerState;
+  stationaryAlertCount: number;
   lastGpsRejectionReason: string | null;
   lastEscalationAt: number | null;
   activeReminderId: string | null;
@@ -172,6 +173,8 @@ interface SafetyStore {
     stationaryTriggered: boolean;
     rejectionReason: string | null;
   };
+  tickStationaryElapsed: (nowMs?: number) => boolean;
+  resetStationaryAlertCount: () => void;
   triggerCheckInReminder: (
     reason: CheckInReminderRecord['reason'],
     nowMs?: number,
@@ -244,6 +247,10 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     [],
   ),
   stationaryState: INITIAL_STATIONARY_STATE,
+  stationaryAlertCount: readJson<{ stationaryAlertCount?: number }>(
+    STORAGE_KEYS.CHECKIN_SESSION_STATE,
+    {},
+  ).stationaryAlertCount ?? 0,
   lastGpsRejectionReason: null,
   lastEscalationAt: null,
   activeReminderId: null,
@@ -645,6 +652,39 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     return { stationaryTriggered, rejectionReason };
   },
 
+  tickStationaryElapsed: (nowMs = Date.now()) => {
+    const state = get();
+    if (
+      !state.checkInActive ||
+      !state.checkInConfig.stationaryDetectionEnabled ||
+      state.checkInState !== 'monitoring' ||
+      state.activeReminderId ||
+      state.latestMotion?.isVehicleLikely
+    ) {
+      return false;
+    }
+    const since = state.stationaryState.stationarySinceMs;
+    if (since === null) return false;
+    const elapsed = Math.max(0, nowMs - since);
+    const threshold = state.checkInConfig.stationaryThresholdMs;
+    const reached = elapsed >= threshold;
+    if (elapsed !== state.stationaryState.stationaryDurationMs || reached !== state.stationaryState.isStationary) {
+      set({
+        stationaryState: {
+          ...state.stationaryState,
+          stationaryDurationMs: elapsed,
+          isStationary: reached,
+        },
+      });
+    }
+    return reached;
+  },
+
+  resetStationaryAlertCount: () => {
+    writeJson(STORAGE_KEYS.CHECKIN_SESSION_STATE, { stationaryAlertCount: 0 });
+    set({ stationaryAlertCount: 0 });
+  },
+
   triggerCheckInReminder: (reason, nowMs = Date.now()) => {
     const state = get();
     if (!state.checkInActive) return null;
@@ -671,11 +711,17 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
     const nextRepeat = nowMs + state.checkInConfig.reminderRepeatSeconds * 1000;
     const missedCount =
       reason === 'repeat_reminder' ? state.checkInMissedCount + 1 : state.checkInMissedCount;
+    const nextStationaryCount =
+      reason === 'stationary_5min' ? state.stationaryAlertCount + 1 : state.stationaryAlertCount;
+    if (reason === 'stationary_5min') {
+      writeJson(STORAGE_KEYS.CHECKIN_SESSION_STATE, { stationaryAlertCount: nextStationaryCount });
+    }
     set({
       checkInState: 'reminder_pending',
       activeReminderId: reminder.id,
       nextRepeatReminderAt: nextRepeat,
       checkInMissedCount: missedCount,
+      stationaryAlertCount: nextStationaryCount,
       checkInReminders: [reminder, ...state.checkInReminders].slice(0, 50),
     });
     return reminder;

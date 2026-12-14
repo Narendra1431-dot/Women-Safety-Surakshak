@@ -192,7 +192,7 @@ describe('Batch 1 — First 5 Critical Features', () => {
     const g = generateNextCallerResponse(enCtx, null);
     expect(g.line).toContain('Maa');
     const cab = generateNextCallerResponse(g.nextContext, 'I am in an auto near the gate');
-    expect(cab.line.toLowerCase()).toContain('auto');
+    expect((cab.line ?? '').toLowerCase()).toContain('auto');
 
     const teCtx = createFakeCallContext('అమ్మ', 'te');
     const teGreeting = generateNextCallerResponse(teCtx, null);

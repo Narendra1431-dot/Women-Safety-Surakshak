@@ -1,3 +1,4 @@
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import {
   WOMEN_SAFETY_BLE_SERVICE_UUID,
   createVerifiedParticipant,
@@ -26,6 +27,17 @@ export function isInternetOnline(): boolean {
 }
 
 export async function probeBrowserBluetoothStatus(): Promise<MeshTransportStatus> {
+  if (isAndroidNativeApp()) {
+    try {
+      const bt = await SurakshakNative.getBluetoothStatus();
+      if (!bt.supported) return 'unsupported';
+      if (!bt.permissionGranted) return 'permission_denied';
+      if (!bt.enabled) return 'disabled';
+      return 'ready';
+    } catch {
+      return 'unsupported';
+    }
+  }
   if (typeof navigator === 'undefined') return 'unsupported';
   const nav = navigator as Navigator & { bluetooth?: WebBluetoothLike };
   if (!nav.bluetooth) {

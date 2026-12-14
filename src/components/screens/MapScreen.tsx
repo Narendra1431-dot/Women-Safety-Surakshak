@@ -62,8 +62,8 @@ interface MapScreenProps {
   onOpenRadar?: () => void;
 }
 
-const MIN_ZOOM = 13;
-const MAX_ZOOM = 17;
+const MIN_ZOOM = 10;
+const MAX_ZOOM = 18;
 const DEFAULT_ZOOM = 15;
 
 function latLonToTile(lat: number, lon: number, zoom: number): { x: number; y: number } {
@@ -269,6 +269,18 @@ export function MapScreen({
         setZoom((z) => Math.max(MIN_ZOOM, z - 1));
         pinchDistRef.current = dist;
       }
+    }
+  };
+
+  const handleTouchEnd = (): void => {
+    pinchDistRef.current = null;
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
+    if (e.deltaY < 0) {
+      setZoom((z) => Math.min(MAX_ZOOM, z + 1));
+    } else if (e.deltaY > 0) {
+      setZoom((z) => Math.max(MIN_ZOOM, z - 1));
     }
   };
 
@@ -544,9 +556,11 @@ export function MapScreen({
         onPointerLeave={handlePointerUp}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onWheel={handleWheel}
         data-testid="map-viewport"
-        className={`relative w-full touch-none select-none overflow-hidden rounded-3xl border border-stone/15 bg-[#0f172a] text-white shadow-inner ${
-          isFullscreen ? 'h-[65vh]' : 'h-64'
+        className={`relative w-full touch-none select-none overflow-hidden rounded-3xl border border-stone/15 bg-[#1e293b] text-white shadow-inner ${
+          isFullscreen ? 'h-[65vh]' : 'h-72'
         }`}
       >
         <div
@@ -555,42 +569,49 @@ export function MapScreen({
           }}
           className="absolute inset-0 transition-transform duration-75"
         >
-          {/* Multi-layer slippy tiles (only when real location is known) */}
-          {currentLocation && (
-            <>
-              <img
-                src={
+          {/* 3x3 Multi-layer slippy tile grid */}
+          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 scale-150">
+            {[-1, 0, 1].map((dy) =>
+              [-1, 0, 1].map((dx) => {
+                const tx = centerTile.x + dx;
+                const ty = centerTile.y + dy;
+                const tileUrl =
                   mapLayer === 'satellite' || mapLayer === 'hybrid'
-                    ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${centerTile.y}/${centerTile.x}`
+                    ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`
                     : mapLayer === 'terrain'
-                      ? `https://tile.opentopomap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`
-                      : `https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`
-                }
-                alt={`Map layer ${mapLayer}`}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55 contrast-125"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                }}
-              />
-              {mapLayer === 'hybrid' && (
-                <img
-                  src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`}
-                  alt=""
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 mix-blend-screen"
-                />
-              )}
-            </>
+                      ? `https://tile.opentopomap.org/${zoom}/${tx}/${ty}.png`
+                      : `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`;
+                return (
+                  <img
+                    key={`${mapLayer}_${zoom}_${tx}_${ty}`}
+                    src={tileUrl}
+                    alt={dx === 0 && dy === 0 ? `Map layer ${mapLayer}` : ''}
+                    aria-hidden="true"
+                    className="h-full w-full object-cover opacity-95"
+                    onError={(e) => {
+                      e.currentTarget.style.opacity = '0.15';
+                    }}
+                  />
+                );
+              }),
+            )}
+          </div>
+          {mapLayer === 'hybrid' && (
+            <img
+              src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x}/${centerTile.y}.png`}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35 mix-blend-screen"
+            />
           )}
 
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-br from-[#0f172a]/70 via-[#1e293b]/60 to-[#0f172a]/75"
+            className="pointer-events-none absolute inset-0 bg-black/15"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 opacity-20"
+            className="pointer-events-none absolute inset-0 opacity-15"
             style={{
               backgroundImage:
                 'linear-gradient(to right, #64748b 1px, transparent 1px), linear-gradient(to bottom, #64748b 1px, transparent 1px)',
@@ -673,7 +694,17 @@ export function MapScreen({
         </div>
 
         {/* Zoom, Rotate, Compass & Fullscreen Controls */}
-        <div className="absolute right-3 top-3 flex flex-col gap-1">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className="absolute right-3 top-3 z-20 flex flex-col gap-1"
+        >
+          <span
+            data-testid="map-zoom-level"
+            className="rounded-lg bg-black/75 px-1.5 py-0.5 text-center text-[10px] font-bold text-white"
+          >
+            {zoom}x
+          </span>
           <button
             type="button"
             onClick={() => setIsFullscreen((v) => !v)}

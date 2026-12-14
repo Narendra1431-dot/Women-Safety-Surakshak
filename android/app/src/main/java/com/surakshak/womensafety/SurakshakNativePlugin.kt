@@ -2,7 +2,18 @@ package com.surakshak.womensafety
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.os.ParcelUuid
+import java.util.UUID
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -84,6 +95,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var activeRecordingId: String? = null
     private var activeRecordingStartedAt: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
+    private var bleScanner: BluetoothLeScanner? = null
+    private var bleScanCallback: ScanCallback? = null
+    private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
 
     override fun load() {
         super.load()
@@ -1073,14 +1087,184 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         val supported = adapter != null
         val enabled = adapter?.isEnabled ?: false
         val scanGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
-        } else true
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
         call.resolve(
             JSObject()
                 .put("supported", supported)
                 .put("enabled", enabled)
                 .put("permissionGranted", scanGranted)
         )
+    }
+
+    @PluginMethod
+    fun requestBluetoothPermission(call: PluginCall) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (getPermissionState("bluetooth") == PermissionState.GRANTED) {
+                call.resolve(JSObject().put("granted", true))
+                return
+            }
+            requestPermissionForAlias("bluetooth", call, "bluetoothPermCallback")
+        } else {
+            if (getPermissionState("location") == PermissionState.GRANTED) {
+                call.resolve(JSObject().put("granted", true))
+                return
+            }
+            requestPermissionForAlias("location", call, "locationPermCallback")
+        }
+    }
+
+    @PermissionCallback
+    private fun bluetoothPermCallback(call: PluginCall) {
+        call.resolve(JSObject().put("granted", getPermissionState("bluetooth") == PermissionState.GRANTED))
+    }
+
+    @PluginMethod
+    fun startBleRadarScan(call: PluginCall) {
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter
+        if (adapter == null) {
+            call.resolve(JSObject().put("started", false).put("status", "unsupported"))
+            return
+        }
+        if (!adapter.isEnabled) {
+            call.resolve(JSObject().put("started", false).put("status", "disabled"))
+            return
+        }
+        val hasScan = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasScan) {
+            call.resolve(JSObject().put("started", false).put("status", "permission_denied"))
+            return
+        }
+
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            call.resolve(JSObject().put("started", false).put("status", "unsupported"))
+            return
+        }
+
+        stopBleScanInternal()
+        discoveredBleDevices.clear()
+        bleScanner = scanner
+
+        val serviceUuid = ParcelUuid(UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53"))
+        val filter = ScanFilter.Builder().setServiceUuid(serviceUuid).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                val dev = result?.device ?: return
+                val addr = dev.address ?: return
+                discoveredBleDevices[addr] = dev
+                val suffix = addr.replace(":", "").takeLast(8).uppercase()
+                notifyListeners(
+                    "onBlePeerDiscovered",
+                    JSObject()
+                        .put("participantId", "WS-$suffix")
+                        .put("address", addr)
+                        .put("rssi", result.rssi)
+                )
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                notifyListeners("onBleScanError", JSObject().put("code", errorCode))
+            }
+        }
+        bleScanCallback = cb
+        try {
+            scanner.startScan(listOf(filter), settings, cb)
+            call.resolve(JSObject().put("started", true).put("status", "active"))
+        } catch (e: SecurityException) {
+            call.resolve(JSObject().put("started", false).put("status", "permission_denied").put("error", e.message))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("started", false).put("status", "error").put("error", e.message))
+        }
+    }
+
+    @PluginMethod
+    fun stopBleRadarScan(call: PluginCall) {
+        stopBleScanInternal()
+        call.resolve(JSObject().put("stopped", true))
+    }
+
+    private fun stopBleScanInternal() {
+        val cb = bleScanCallback
+        val scanner = bleScanner
+        if (cb != null && scanner != null) {
+            try {
+                scanner.stopScan(cb)
+            } catch (_: Exception) {
+            }
+        }
+        bleScanCallback = null
+        bleScanner = null
+    }
+
+    @PluginMethod
+    fun sendBleRadarPacket(call: PluginCall) {
+        val address = call.getString("address") ?: ""
+        val payload = call.getString("payload") ?: ""
+        if (address.isBlank() || payload.isBlank()) {
+            call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "no_peer_selected"))
+            return
+        }
+        val dev = discoveredBleDevices[address]
+        if (dev == null) {
+            call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "peer_not_found"))
+            return
+        }
+        val hasConnect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else true
+        if (!hasConnect) {
+            call.resolve(JSObject().put("sent", false).put("status", "permission_denied"))
+            return
+        }
+
+        val serviceUuid = UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53")
+        val charUuid = UUID.fromString("6b8e5f11-4d3a-4e12-9f50-574f4d454e53")
+        try {
+            dev.connectGatt(context, false, object : BluetoothGattCallback() {
+                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        gatt.discoverServices()
+                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        gatt.close()
+                    }
+                }
+
+                override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                    val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
+                    if (characteristic == null) {
+                        gatt.disconnect()
+                        call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_service_missing"))
+                        return
+                    }
+                    @Suppress("DEPRECATION")
+                    characteristic.value = payload.toByteArray(Charsets.UTF_8)
+                    @Suppress("DEPRECATION")
+                    val ok = gatt.writeCharacteristic(characteristic)
+                    if (!ok) {
+                        gatt.disconnect()
+                        call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", "gatt_write_failed"))
+                    } else {
+                        call.resolve(JSObject().put("sent", true).put("status", "sent"))
+                        gatt.disconnect()
+                    }
+                }
+            })
+        } catch (e: SecurityException) {
+            call.resolve(JSObject().put("sent", false).put("status", "permission_denied").put("error", e.message))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("sent", false).put("status", "failed").put("error", e.message))
+        }
     }
 
     @PluginMethod

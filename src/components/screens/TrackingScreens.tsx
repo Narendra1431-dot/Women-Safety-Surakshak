@@ -512,7 +512,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       startedAt: useAutomationStore.getState().journeyStartedAt ?? endedAt,
       endedAt,
       status: 'completed',
-      stopAlertsTriggered: 0,
+      stopAlertsTriggered: useSafetyStore.getState().stationaryAlertCount,
     });
     pushNotification({
       dedupeKey: `journey_done_${endedAt}`,
@@ -577,7 +577,7 @@ export function SafeJourneyScreen({ onBack }: ScreenProps): React.JSX.Element {
       startedAt: journeyStartedAt ?? endedAt,
       endedAt,
       status: 'cancelled',
-      stopAlertsTriggered: 0,
+      stopAlertsTriggered: useSafetyStore.getState().stationaryAlertCount,
     });
     useAlertHistoryStore.getState().logAlert({
       type: 'journey_safety_event',

@@ -132,6 +132,14 @@ export interface SurakshakNativePluginInterface {
     enabled: boolean;
     permissionGranted: boolean;
   }>;
+  requestBluetoothPermission(): Promise<{ granted: boolean }>;
+  startBleRadarScan(): Promise<{ started: boolean; status: string; error?: string }>;
+  stopBleRadarScan(): Promise<{ stopped: boolean }>;
+  sendBleRadarPacket(options: { address: string; payload: string }): Promise<{
+    sent: boolean;
+    status: string;
+    error?: string;
+  }>;
   saveSecureItem(options: { key: string; value: string }): Promise<{ saved: boolean }>;
   getSecureItem(options: { key: string }): Promise<{ value: string | null }>;
   removeSecureItem(options: { key: string }): Promise<{ removed: boolean }>;
@@ -169,6 +177,14 @@ export interface SurakshakNativePluginInterface {
       code?: number;
       extra?: number;
     }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBlePeerDiscovered',
+    listenerFunc: (data: { participantId: string; address: string; rssi: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBleScanError',
+    listenerFunc: (data: { code: number }) => void,
   ): Promise<PluginListenerHandle>;
 }
 

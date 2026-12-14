@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import {
   DEFAULT_MESH_ALERT_MESSAGE,
@@ -101,6 +102,50 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   },
 
   startRadar: async (): Promise<void> => {
+    if (isAndroidNativeApp()) {
+      const bt = await SurakshakNative.getBluetoothStatus();
+      if (!bt.permissionGranted) {
+        await SurakshakNative.requestBluetoothPermission();
+      }
+      const scanRes = await SurakshakNative.startBleRadarScan();
+      if (scanRes.started) {
+        void SurakshakNative.addListener('onBlePeerDiscovered', (peer) => {
+          set((state) => {
+            if (state.participants.some((p) => p.participantId === peer.participantId)) {
+              return state;
+            }
+            return {
+              participants: [
+                ...state.participants,
+                {
+                  participantId: peer.participantId,
+                  signalRssi: peer.rssi,
+                  signalStrengthLabel: peer.rssi >= -62 ? 'strong' : peer.rssi >= -78 ? 'medium' : 'weak',
+                  approxMeters: Math.max(1, Math.min(250, Math.round(Math.pow(10, (-59 - peer.rssi) / 24)))),
+                  transport: 'ble',
+                  connectionStatus: 'awaiting_consent',
+                  consentApproved: false,
+                  hopCount: 1,
+                  bearingDegrees: 45,
+                  lastSeenAt: Date.now(),
+                },
+              ],
+            };
+          });
+        });
+      }
+      set({
+        bluetoothStatus: scanRes.started
+          ? 'active'
+          : (scanRes.status as MeshTransportStatus) || 'disabled',
+        wifiAwareStatus: 'unsupported',
+        internetConnected: isInternetOnline(),
+        scanState: 'scanning',
+        lastError: scanRes.error ?? null,
+      });
+      return;
+    }
+
     const caps = await loadWebRadarCapabilities();
     set({
       bluetoothStatus: caps.bluetoothStatus === 'ready' ? 'active' : caps.bluetoothStatus,
@@ -112,6 +157,9 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   },
 
   stopRadar: (): void => {
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.stopBleRadarScan().catch(() => undefined);
+    }
     set((state) => ({
       scanState: 'idle',
       bluetoothStatus: state.bluetoothStatus === 'active' ? 'ready' : state.bluetoothStatus,

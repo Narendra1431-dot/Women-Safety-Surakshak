@@ -346,6 +346,8 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
   const checkInReminders = useSafetyStore((s) => s.checkInReminders);
   const checkInEscalations = useSafetyStore((s) => s.checkInEscalations);
   const stationaryState = useSafetyStore((s) => s.stationaryState);
+  const stationaryAlertCount = useSafetyStore((s) => s.stationaryAlertCount);
+  const resetStationaryAlertCount = useSafetyStore((s) => s.resetStationaryAlertCount);
   const lastGpsRejectionReason = useSafetyStore((s) => s.lastGpsRejectionReason);
   const startSafeCheckIn = useSafetyStore((s) => s.startSafeCheckIn);
   const respondToCheckIn = useSafetyStore((s) => s.respondToCheckIn);
@@ -505,7 +507,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
             <div className="rounded-2xl bg-off-white p-3.5 dark:bg-near-black">
               <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span>5-Min Stationary Monitor</span>
-                <span>{stationaryPct}%</span>
+                <span>{stationaryPct}% • Alerts: {stationaryAlertCount}</span>
               </div>
               <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone/20">
                 <div
@@ -513,6 +515,15 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
                   style={{ width: `${stationaryPct}%` }}
                 />
               </div>
+              {stationaryAlertCount > 0 && (
+                <button
+                  type="button"
+                  onClick={resetStationaryAlertCount}
+                  className="mt-1.5 text-[11px] font-semibold text-shakti-purple underline cursor-pointer"
+                >
+                  Reset Stationary Counter ({stationaryAlertCount})
+                </button>
+              )}
               {lastGpsRejectionReason && (
                 <p className="mt-1.5 text-[11px] text-saffron">
                   Filtered GPS fix: {lastGpsRejectionReason.replace('_', ' ')}

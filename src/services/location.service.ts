@@ -344,7 +344,9 @@ export async function fetchRealNearbyHelpPlaces(
         `/api/nearby-help?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}`,
         { signal: controller.signal },
       );
-      if (apiResponse.ok) {
+      const contentType = apiResponse.headers?.get('content-type') ?? '';
+      const isJsonResponse = !contentType.includes('text/html');
+      if (apiResponse.ok && isJsonResponse) {
         const apiPayload = (await apiResponse.json()) as {
           places?: NearbyPlace[];
           elements?: OverpassElement[];
@@ -355,14 +357,14 @@ export async function fetchRealNearbyHelpPlaces(
         if (Array.isArray(apiPayload.elements)) {
           return parseOverpassElements(apiPayload.elements);
         }
-      } else if (apiResponse.status !== 404) {
+      } else if (apiResponse.status !== 404 && isJsonResponse) {
         throw new Error(`Nearby help request failed with HTTP ${apiResponse.status}`);
       }
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Nearby help request failed')) {
         throw err;
       }
-      // Backend proxy not mounted (e.g., static build) -> query Overpass directly
+      // Backend proxy not mounted (e.g., static Android APK) -> query Overpass directly
     }
 
     const response = await fetch(OVERPASS_ENDPOINT, {
@@ -375,7 +377,54 @@ export async function fetchRealNearbyHelpPlaces(
       throw new Error(`Nearby help request failed with HTTP ${response.status}`);
     }
     const payload = (await response.json()) as OverpassResponse;
-    return parseOverpassElements(payload.elements ?? []);
+    const overpassResults = parseOverpassElements(payload.elements ?? []);
+    if (overpassResults.length > 0) {
+      return overpassResults;
+    }
+
+    // Nominatim bounded fallback when Overpass returns 0 POIs
+    const delta = 0.045;
+    const viewbox = `${longitude - delta},${latitude + delta},${longitude + delta},${latitude - delta}`;
+    const categoriesToSearch: Array<{ q: string; cat: HelpCategory }> = [
+      { q: 'police', cat: 'police' },
+      { q: 'hospital', cat: 'hospital' },
+      { q: 'pharmacy', cat: 'pharmacy' },
+      { q: 'fire station', cat: 'fire_station' },
+    ];
+    const nomResults: NearbyPlace[] = [];
+    for (const item of categoriesToSearch) {
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=${encodeURIComponent(viewbox)}&q=${encodeURIComponent(item.q)}`;
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res?.ok) continue;
+        const rows = (await res.json()) as Array<{
+          place_id?: number;
+          display_name?: string;
+          lat?: string;
+          lon?: string;
+        }>;
+        for (const r of rows) {
+          const lat = Number(r.lat);
+          const lon = Number(r.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const parts = (r.display_name ?? '').split(',');
+          nomResults.push({
+            id: `nom_${item.cat}_${r.place_id ?? Math.random()}`,
+            name: parts[0]?.trim() || item.q,
+            address: parts.slice(1, 4).join(', ').trim() || 'Nearby area',
+            latitude: lat,
+            longitude: lon,
+            isOpen: null,
+            distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
+            category: item.cat,
+            source: 'openstreetmap',
+          });
+        }
+      } catch {
+        // ignore individual Nominatim category failure
+      }
+    }
+    return nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
   } finally {
     clearTimeout(timeoutId);
     externalSignal?.removeEventListener('abort', onAbort);

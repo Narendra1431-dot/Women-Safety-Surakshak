@@ -35,8 +35,17 @@ void i18n.use(initReactI18next).init({
 export async function changeLanguage(language: Language): Promise<void> {
   try {
     localStorage.setItem(STORAGE_KEYS.APP_LANGUAGE, language);
+    const cachedRaw = localStorage.getItem(STORAGE_KEYS.USER_PROFILE_CACHE);
+    if (cachedRaw) {
+      const parsed = JSON.parse(cachedRaw) as Record<string, unknown>;
+      parsed.language = language;
+      localStorage.setItem(STORAGE_KEYS.USER_PROFILE_CACHE, JSON.stringify(parsed));
+    }
   } catch {
     // ignore storage error
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = language;
   }
   await i18n.changeLanguage(language);
 }

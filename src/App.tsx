@@ -56,7 +56,11 @@ import { useSOSStore } from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
 import type { Language, User as WomenSafetyUser } from '@/types/user.types';
 import { getLocationUrl } from '@/utils/location.utils';
-import { maskPhone, validateEmergencyDialTarget } from '@/utils/phone.utils';
+import {
+  isEmergencyShortcode,
+  maskPhone,
+  validateEmergencyDialTarget,
+} from '@/utils/phone.utils';
 import { buildSOSMessage, buildSmsComposerUrl, openSmsComposer } from '@/utils/sms.utils';
 
 export default function App(): React.JSX.Element {
@@ -308,19 +312,86 @@ export default function App(): React.JSX.Element {
   // Feed live GPS fixes to Safe Check-In stationary detector
   useEffect(() => {
     if (!checkInActive || !currentLocation) return;
-    const { stationaryTriggered } = processCheckInLocationFix(currentLocation, Date.now());
+    const now = Date.now();
+    const { stationaryTriggered } = processCheckInLocationFix(currentLocation, now);
     if (stationaryTriggered) {
-      triggerCheckInReminder('stationary_5min');
+      triggerCheckInReminder('stationary_5min', now);
+      useAutomationStore.getState().pushNotification(
+        {
+          dedupeKey: `stationary_5min_${Math.floor(now / 60_000)}`,
+          type: 'five_min_stop_alert',
+          priority: 'high',
+          title: 'Stationary Alert (5 min)',
+          message: 'You appear stationary for 5 minutes. Confirm you are safe or request help.',
+          primaryActionLabel: "I'm Safe",
+          secondaryActionLabel: 'Need Help',
+        },
+        now,
+      );
     }
   }, [checkInActive, currentLocation, processCheckInLocationFix, triggerCheckInReminder]);
 
-  // Periodic Safe Check-In timer, repeat reminders & consented auto-escalation
+  // Periodic Safe Check-In timer, 5-min stationary ticker, journey deadline & live-location expiry
   useEffect(() => {
-    if (!checkInActive) return;
+    if (!checkInActive && !isSafeJourneyActive && !isLiveLocationActive) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       const safety = useSafetyStore.getState();
+      const locState = useLocationStore.getState();
+
+      // Bug 07 & 09: advance stationary duration even when GPS hasn't emitted a new coordinate
+      if (safety.checkInActive && safety.tickStationaryElapsed(now)) {
+        triggerCheckInReminder('stationary_5min', now);
+        useAutomationStore.getState().pushNotification(
+          {
+            dedupeKey: `stationary_5min_${Math.floor(now / 60_000)}`,
+            type: 'five_min_stop_alert',
+            priority: 'high',
+            title: 'Stationary Alert (5 min)',
+            message: 'You appear stationary for 5 minutes. Confirm you are safe or request help.',
+            primaryActionLabel: "I'm Safe",
+            secondaryActionLabel: 'Need Help',
+          },
+          now,
+        );
+        return;
+      }
+
+      // Bug 08: Safe Journey deadline completion response
       if (
+        locState.isSafeJourneyActive &&
+        locState.safeJourneyDeadline &&
+        now >= locState.safeJourneyDeadline
+      ) {
+        const jId = locState.safeJourneySessionId ?? 'active';
+        useAutomationStore.getState().pushNotification(
+          {
+            dedupeKey: `journey_timer_${jId}`,
+            type: 'five_min_stop_alert',
+            priority: 'high',
+            title: 'Safe Journey Check-In Due',
+            message: 'Your Safe Journey timer completed. Confirm you arrived safely or request help.',
+            primaryActionLabel: "I'm Safe",
+            secondaryActionLabel: 'Need Help',
+          },
+          now,
+        );
+        if (safety.checkInActive && safety.checkInState === 'monitoring') {
+          triggerCheckInReminder('interval_elapsed', now);
+        }
+      }
+
+      // Bug 08: Live Location expiry cleanup
+      if (
+        locState.isLiveLocationActive &&
+        locState.liveLocationExpiresAt &&
+        now >= locState.liveLocationExpiresAt
+      ) {
+        locState.setLiveLocationActive(false);
+      }
+
+      if (
+        safety.checkInActive &&
         safety.checkInState === 'monitoring' &&
         safety.nextCheckInAt &&
         now >= safety.nextCheckInAt
@@ -329,6 +400,7 @@ export default function App(): React.JSX.Element {
         return;
       }
       if (
+        safety.checkInActive &&
         safety.checkInState === 'reminder_pending' &&
         safety.nextRepeatReminderAt &&
         now >= safety.nextRepeatReminderAt
@@ -351,7 +423,16 @@ export default function App(): React.JSX.Element {
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [checkInActive, checkInState, nextCheckInAt, nextRepeatReminderAt, triggerCheckInEscalation, triggerCheckInReminder]);
+  }, [
+    checkInActive,
+    checkInState,
+    isLiveLocationActive,
+    isSafeJourneyActive,
+    nextCheckInAt,
+    nextRepeatReminderAt,
+    triggerCheckInEscalation,
+    triggerCheckInReminder,
+  ]);
   useEffect(() => {
     const userId = womenSafetyUser?.userId ?? 'guest_user';
     const handleOnline = (): void => {
@@ -589,10 +670,18 @@ export default function App(): React.JSX.Element {
     let smsStatus: 'handoff_opened' | 'draft_requested' | 'failed' = 'draft_requested';
     let smsComposerUrl: string | undefined;
 
-    if (personal.length === 0) {
+    const configuredSmsEligible =
+      personal.length === 0 &&
+      targetValidation.valid &&
+      !isEmergencyShortcode(dialTarget) &&
+      !requiresExplicitConfirm;
+
+    if (personal.length === 0 && !configuredSmsEligible) {
       const rec = logSmsAlert('sos', [], [], locUrl, msg, {
         status: 'failed',
-        failureReason: 'No personal SMS contacts configured',
+        failureReason: requiresExplicitConfirm
+          ? 'Configured emergency number requires verification before SMS/dialer handoff'
+          : 'No personal SMS contacts configured',
       });
       smsRecordId = rec.id;
       smsStatus = 'failed';
@@ -609,8 +698,11 @@ export default function App(): React.JSX.Element {
         message: msg,
       });
     } else {
-      const names = personal.map((c) => `${c.name} (${c.phone})`);
-      const phones = personal.map((c) => c.phone);
+      const names =
+        personal.length > 0
+          ? personal.map((c) => `${c.name} (${c.phone})`)
+          : [`Configured Emergency (${dialTarget})`];
+      const phones = personal.length > 0 ? personal.map((c) => c.phone) : [dialTarget];
       const handoff = openSmsComposer(phones, msg);
       smsComposerUrl = handoff.url || buildSmsComposerUrl(phones, msg);
       smsStatus = handoff.opened ? 'handoff_opened' : 'draft_requested';
@@ -621,7 +713,7 @@ export default function App(): React.JSX.Element {
       });
       smsRecordId = rec.id;
       setLastOutcome({
-        sent: personal.length,
+        sent: phones.length,
         failed: 0,
         incidentId,
         dialerStatus,
@@ -629,7 +721,7 @@ export default function App(): React.JSX.Element {
         dialerWarning: targetValidation.warning,
         smsStatus,
         smsComposerUrl,
-        primaryContactName: primaryContact?.name,
+        primaryContactName: primaryContact?.name ?? 'Emergency Contact',
         primaryContactPhone: primaryContact?.phone ?? dialTarget,
         smsRecordId: rec.id,
         error: null,
@@ -639,7 +731,10 @@ export default function App(): React.JSX.Element {
 
     const sosEvent = addSosEvent({
       triggerMethod,
-      status: personal.length === 0 && !dialerResult?.opened ? 'failed' : 'dispatched',
+      status:
+        personal.length === 0 && !configuredSmsEligible && !dialerResult?.opened
+          ? 'failed'
+          : 'dispatched',
       locationUrl: locUrl,
       gpsStatus,
       primaryContactPhone: dialTarget,
