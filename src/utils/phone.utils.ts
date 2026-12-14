@@ -59,8 +59,18 @@ export function getDialTarget(phone: string): string {
   return isShortcode ? phone.replace(/\D/g, '') : formatIndianPhone(phone);
 }
 
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+
 export async function placeCall(phone: string): Promise<string> {
   const target = getDialTarget(phone);
+  if (isAndroidNativeApp()) {
+    try {
+      await SurakshakNative.openDialer({ phone: target });
+      return target;
+    } catch {
+      // Fall through to tel: link
+    }
+  }
   const telUrl = `tel:${target}`;
   if (typeof window !== 'undefined' && typeof window.location !== 'undefined') {
     try {

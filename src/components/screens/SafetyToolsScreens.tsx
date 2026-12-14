@@ -21,7 +21,8 @@ import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES } from '@/constants/config';
 import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
 import { UNSAFE_AREA_CATEGORIES, UNSAFE_CATEGORY_LABEL_KEY } from '@/constants/map';
-import { webCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import { getActiveCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -351,7 +352,7 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    void webCheckInAdapter.getStatus().then(setPlatformStatus);
+    void getActiveCheckInAdapter().getStatus().then(setPlatformStatus);
   }, []);
 
   useEffect(() => {
@@ -381,6 +382,21 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
         consentAcceptedAt,
       },
     );
+
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.requestLocationPermissions()
+        .then(() => SurakshakNative.requestNotificationPermission())
+        .then(() =>
+          SurakshakNative.startSafeCheckinService({
+            sessionId,
+            intervalMinutes: selectedInterval,
+            stationaryEnabled,
+            autoEscalateConsent,
+            repeatSeconds,
+          }),
+        )
+        .catch(() => undefined);
+    }
 
     if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void fetch('/api/checkin/sessions', {
@@ -432,11 +448,21 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
       {platformStatus && (
         <div className="rounded-2xl border border-saffron/35 bg-saffron/10 p-3.5 text-xs text-ink dark:text-off-white">
           <p className="font-bold">
-            Web Monitoring Notice ({platformStatus.permissionState === 'denied' ? 'GPS Permission Denied' : `GPS: ${platformStatus.permissionState}`})
+            {platformStatus.platform === 'android' ? 'Android Foreground Service' : 'Web Monitoring Notice'} (
+            {platformStatus.permissionState === 'denied' ? 'GPS Permission Denied' : `GPS: ${platformStatus.permissionState}`})
           </p>
           <p className="mt-1 text-[11px] text-stone dark:text-dark-text-secondary">
             {platformStatus.disclosure}
           </p>
+          {platformStatus.platform === 'android' && platformStatus.batteryOptimizedWarning && (
+            <button
+              type="button"
+              onClick={() => void SurakshakNative.openBatteryOptimizationSettings()}
+              className="mt-2 rounded-lg bg-saffron px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+            >
+              Disable Battery Optimization
+            </button>
+          )}
         </div>
       )}
 
@@ -515,7 +541,12 @@ export function SafeCheckinScreen({ onBack }: ScreenProps): React.JSX.Element {
             </button>
             <button
               type="button"
-              onClick={stopSafeCheckIn}
+              onClick={() => {
+                stopSafeCheckIn();
+                if (isAndroidNativeApp()) {
+                  void SurakshakNative.stopSafeCheckinService();
+                }
+              }}
               className="flex-1 rounded-xl border border-stone/25 py-2.5 text-xs font-semibold text-stone dark:border-dark-border dark:text-dark-text-secondary cursor-pointer"
             >
               Stop Session

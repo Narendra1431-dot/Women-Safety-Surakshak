@@ -1,4 +1,5 @@
 import { SMS_SEGMENT_LIMITS } from '@/constants/config';
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import type { Language } from '@/types/user.types';
 
 interface SOSTemplateInput {
@@ -289,7 +290,14 @@ export function openSmsComposer(recipients: string[], body: string): {
   url: string;
 } {
   const url = buildSmsComposerUrl(recipients, body);
-  if (recipients.length === 0 || typeof window === 'undefined' || typeof document === 'undefined') {
+  if (recipients.length === 0) {
+    return { opened: false, url };
+  }
+  if (isAndroidNativeApp()) {
+    void SurakshakNative.openSmsComposer({ recipients, body }).catch(() => undefined);
+    return { opened: true, url };
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
     return { opened: false, url };
   }
   try {

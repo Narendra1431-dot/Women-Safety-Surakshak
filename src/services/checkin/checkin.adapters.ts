@@ -1,3 +1,4 @@
+import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { probeLocationPermission } from '@/services/location.service';
 
 export type CheckInPlatform = 'web' | 'android';
@@ -121,4 +122,31 @@ export function createAndroidCheckInAdapter(
       }
     },
   };
+}
+
+export function getActiveCheckInAdapter(): CheckInPlatformAdapter {
+  if (!isAndroidNativeApp()) {
+    return webCheckInAdapter;
+  }
+  return createAndroidCheckInAdapter({
+    isAvailable: () => true,
+    startForegroundService: async (sessionId, intervalMinutes) => {
+      await SurakshakNative.requestLocationPermissions();
+      await SurakshakNative.requestNotificationPermission();
+      return SurakshakNative.startSafeCheckinService({
+        sessionId,
+        intervalMinutes,
+        stationaryEnabled: true,
+        autoEscalateConsent: false,
+        repeatSeconds: 60,
+      });
+    },
+    stopForegroundService: async () => {
+      await SurakshakNative.stopSafeCheckinService();
+    },
+    isIgnoringBatteryOptimizations: async () => {
+      const status = await SurakshakNative.getPermissionStatus();
+      return status.ignoringBatteryOptimizations;
+    },
+  });
 }
