@@ -33,6 +33,7 @@ export const UNSAFE_AREA_CATEGORIES: readonly UnsafeAreaCategory[] = [
 export const HELP_CATEGORIES: readonly HelpCategory[] = [
   'police',
   'hospital',
+  'clinic',
   'government_hospital',
   'private_hospital',
   'fire_station',
@@ -41,6 +42,12 @@ export const HELP_CATEGORIES: readonly HelpCategory[] = [
   'ambulance',
   'women_help_centre',
   'emergency_support',
+  'grocery',
+  'shop',
+  'bakery',
+  'restaurant',
+  'petrol_station',
+  'public_transport',
 ];
 
 export const HELP_CATEGORY_LABEL_KEY: Record<HelpCategory, string> = {

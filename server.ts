@@ -111,12 +111,21 @@ function mapCategory(
     case 'supermarket':
     case 'convenience':
     case 'grocery':
+    case 'grocery_store':
+    case 'greengrocer':
+    case 'dairy':
       return 'grocery';
     case 'bakery':
+    case 'confectionery':
+    case 'pastry':
       return 'bakery';
+    case 'chemist':
+      return 'medical_shop';
     case 'general':
     case 'department_store':
     case 'mall':
+    case 'store':
+    case 'shopping_mall':
       return 'shop';
     case 'restaurant':
     case 'cafe':
@@ -132,6 +141,9 @@ function mapCategory(
     case 'transit_station':
       return 'public_transport';
     default:
+      if (tags?.shop) {
+        return 'shop';
+      }
       return null;
   }
 }
@@ -162,7 +174,7 @@ async function fetchFromGooglePlaces(
       method: 'POST',
       headers,
       body: JSON.stringify({
-        includedTypes: ['police', 'hospital', 'fire_station', 'pharmacy', 'supermarket', 'bakery', 'restaurant', 'gas_station', 'bus_station'],
+        includedTypes: ['police', 'hospital', 'fire_station', 'pharmacy', 'supermarket', 'grocery_store', 'bakery', 'restaurant', 'store', 'gas_station', 'bus_station'],
         maxResultCount: 20,
         rankPreference: 'DISTANCE',
         locationRestriction: {
@@ -217,7 +229,7 @@ async function fetchFromOverpass(
   lng: number,
   radiusMeters = DEFAULT_SEARCH_RADIUS_METERS,
 ): Promise<NearbyPlaceDto[]> {
-  const query = `[out:json][timeout:12];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station)$"](around:${radiusMeters},${lat},${lng});node["shop"~"^(supermarket|convenience|grocery|bakery|general|mall)$"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 80;`;
+  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${lat},${lng});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${lat},${lng});node["shop"](around:${radiusMeters},${lat},${lng});way["shop"](around:${radiusMeters},${lat},${lng});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${lat},${lng});node["emergency"="ambulance_station"](around:${radiusMeters},${lat},${lng}););out center 250;`;
 
   let lastError: Error | null = null;
   for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -312,7 +324,7 @@ async function fetchFromNominatim(
 ): Promise<NearbyPlaceDto[]> {
   const delta = Math.max(0.05, Math.min(0.15, radiusMeters / 111000));
   const viewbox = `${lng - delta},${lat + delta},${lng + delta},${lat - delta}`;
-  const categories: NearbyPlaceDto['category'][] = ['police', 'hospital', 'fire_station', 'pharmacy'];
+  const categories: NearbyPlaceDto['category'][] = ['police', 'hospital', 'clinic', 'pharmacy', 'grocery', 'shop', 'bakery', 'restaurant', 'fire_station'];
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 12_000);
 

@@ -286,12 +286,19 @@ function inferCategory(
     case 'supermarket':
     case 'convenience':
     case 'grocery':
+    case 'greengrocer':
+    case 'dairy':
       return 'grocery';
     case 'bakery':
+    case 'confectionery':
+    case 'pastry':
       return 'bakery';
+    case 'chemist':
+      return 'medical_shop';
     case 'general':
     case 'department_store':
     case 'mall':
+    case 'store':
       return 'shop';
     case 'restaurant':
     case 'cafe':
@@ -307,6 +314,9 @@ function inferCategory(
     case 'transit_station':
       return 'public_transport';
     default:
+      if (tags?.shop) {
+        return 'shop';
+      }
       return null;
   }
 }
@@ -334,7 +344,7 @@ export async function fetchRealNearbyHelpPlaces(
     return cached.places;
   }
 
-  const query = `[out:json][timeout:12];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station)$"](around:${radiusMeters},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|bakery|general|mall)$"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 80;`;
+  const query = `[out:json][timeout:15];(node["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${radiusMeters},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${radiusMeters},${latitude},${longitude});node["shop"](around:${radiusMeters},${latitude},${longitude});way["shop"](around:${radiusMeters},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${radiusMeters},${latitude},${longitude});node["emergency"="ambulance_station"](around:${radiusMeters},${latitude},${longitude}););out center 250;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
