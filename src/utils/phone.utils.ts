@@ -71,30 +71,57 @@ export interface DialerHandoffResult {
 export function validateEmergencyDialTarget(phone: string): {
   valid: boolean;
   normalized: string;
+  formatCategory: 'indian_mobile' | 'emergency_shortcode' | 'non_standard_configured' | 'invalid';
+  warning?: string;
   reason?: string;
 } {
   const trimmed = phone.trim();
   if (!trimmed || /[^\d+\s()-]/.test(trimmed)) {
-    return { valid: false, normalized: '', reason: 'Invalid characters in phone number.' };
+    return {
+      valid: false,
+      normalized: '',
+      formatCategory: 'invalid',
+      reason: 'Invalid characters in phone number.',
+    };
   }
   const digits = trimmed.replace(/\D/g, '');
   if (isEmergencyShortcode(digits)) {
-    return { valid: true, normalized: digits };
+    return {
+      valid: true,
+      normalized: digits,
+      formatCategory: 'emergency_shortcode',
+    };
   }
   if (/^(\d)\1{6,}$/.test(digits)) {
-    return { valid: false, normalized: '', reason: 'Repeated-digit phone number is invalid.' };
+    return {
+      valid: false,
+      normalized: '',
+      formatCategory: 'invalid',
+      reason: 'Repeated-digit phone number is invalid.',
+    };
   }
   if (validateIndianPhone(trimmed)) {
-    return { valid: true, normalized: formatIndianPhone(trimmed) };
+    return {
+      valid: true,
+      normalized: formatIndianPhone(trimmed),
+      formatCategory: 'indian_mobile',
+    };
   }
-  // Allow configured 10-13 digit emergency contact numbers (e.g. 90596612006)
+  // Preserve configured non-standard numbers (e.g. 11-digit 90596612006) without truncating or modifying
   if (digits.length >= 10 && digits.length <= 13) {
     return {
       valid: true,
       normalized: trimmed.startsWith('+') ? `+${digits}` : digits,
+      formatCategory: 'non_standard_configured',
+      warning: `Number has ${digits.length} digits and is not a standard 10-digit Indian mobile number. Verify before dialing.`,
     };
   }
-  return { valid: false, normalized: '', reason: 'Phone number must be 10-13 digits or a valid emergency shortcode.' };
+  return {
+    valid: false,
+    normalized: '',
+    formatCategory: 'invalid',
+    reason: 'Phone number must be 10-13 digits or a valid emergency shortcode.',
+  };
 }
 
 export async function initiateDialerHandoff(phone: string): Promise<DialerHandoffResult> {

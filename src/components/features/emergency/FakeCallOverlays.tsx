@@ -226,14 +226,14 @@ export function IncomingCallOverlay({
           timestamp: Date.now(),
         },
       ]);
-      if (!isMuted && isSpeaker) {
+      if (!isMuted) {
         const res = await speakFakeCallLine(line, nextContext.language, isMuted);
         if (!res.spoken && res.error) {
           setStatusNote(`${res.error} (showing on-screen dialogue)`);
         }
       }
     },
-    [isMuted, isSpeaker],
+    [isMuted],
   );
 
   const handleUserSpeech = useCallback(
@@ -414,7 +414,13 @@ export function IncomingCallOverlay({
 
             <button
               type="button"
-              onClick={() => setIsSpeaker((s) => !s)}
+              onClick={() => {
+                const next = !isSpeaker;
+                setIsSpeaker(next);
+                if (isAndroidNativeApp()) {
+                  void SurakshakNative.setSpeakerphoneOn({ enabled: next }).catch(() => undefined);
+                }
+              }}
               className={`flex flex-col items-center gap-1 rounded-xl py-2.5 cursor-pointer ${
                 isSpeaker ? 'bg-emerald-500/25 text-emerald-200' : 'bg-white/10 text-white'
               }`}

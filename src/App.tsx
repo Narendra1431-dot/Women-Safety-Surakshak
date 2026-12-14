@@ -44,6 +44,7 @@ import { useSOSStore } from '@/stores/sos.store';
 import { useUserStore } from '@/stores/user.store';
 import type { Language, User as WomenSafetyUser } from '@/types/user.types';
 import { getLocationUrl } from '@/utils/location.utils';
+import { validateEmergencyDialTarget } from '@/utils/phone.utils';
 import { buildSOSMessage, buildSmsComposerUrl, openSmsComposer } from '@/utils/sms.utils';
 
 export default function App(): React.JSX.Element {
@@ -76,6 +77,7 @@ export default function App(): React.JSX.Element {
   const resetSos = useSOSStore((s) => s.reset);
 
   const currentLocation = useLocationStore((s) => s.currentLocation);
+  const isLiveLocationActive = useLocationStore((s) => s.isLiveLocationActive);
   const gpsStatus = useLocationStore((s) => s.gpsStatus);
   const setCurrentLocation = useLocationStore((s) => s.setCurrentLocation);
   const setGpsStatus = useLocationStore((s) => s.setGpsStatus);
@@ -164,20 +166,8 @@ export default function App(): React.JSX.Element {
       }
     });
 
-    const stopWatch = watchLiveLocation(
-      (loc, source) => {
-        if (active) setCurrentLocation(loc, source);
-      },
-      (status, error) => {
-        if (active && !useLocationStore.getState().currentLocation) {
-          setGpsStatus(status, error);
-        }
-      },
-    );
-
     return () => {
       active = false;
-      stopWatch();
       sirenService.stopSiren();
       sirenService.stopRingtone();
       if (tapResetTimerRef.current !== null) window.clearTimeout(tapResetTimerRef.current);
@@ -331,6 +321,32 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
+  // Run continuous GPS watch only when an active location feature needs it
+  useEffect(() => {
+    const needsLiveWatch =
+      isLiveLocationActive ||
+      checkInActive ||
+      route === 'map' ||
+      route === 'nearby-help';
+    if (!needsLiveWatch) return;
+
+    let active = true;
+    const stopWatch = watchLiveLocation(
+      (loc, source) => {
+        if (active) setCurrentLocation(loc, source);
+      },
+      (status, error) => {
+        if (active && !useLocationStore.getState().currentLocation) {
+          setGpsStatus(status, error);
+        }
+      },
+    );
+    return () => {
+      active = false;
+      stopWatch();
+    };
+  }, [checkInActive, isLiveLocationActive, route, setCurrentLocation, setGpsStatus]);
+
   // Feature 1: Android hardware Back & swipe-back handler
   useEffect(() => {
     const handleHardwareBack = (): void => {
@@ -429,7 +445,15 @@ export default function App(): React.JSX.Element {
     const personal = contacts.filter((c) => !c.isPredefined);
     const primaryContact = personal.find((c) => c.isPrimary) ?? personal[0];
     const dialTarget = primaryContact?.phone || APP_CONFIG.CONFIGURED_SOS_CALL_NUMBER;
-    const dialerResult = await executeDialerHandoffOnce(dialTarget);
+    const targetValidation = validateEmergencyDialTarget(dialTarget);
+    // Require explicit confirmation before launching ACTION_DIAL for non-standard configured numbers (e.g. 11-digit 90596612006)
+    const requiresExplicitConfirm = targetValidation.formatCategory === 'non_standard_configured';
+    const dialerResult = requiresExplicitConfirm
+      ? null
+      : await executeDialerHandoffOnce(dialTarget);
+    const dialerStatus = requiresExplicitConfirm
+      ? ('confirmation_required' as const)
+      : dialerResult?.status;
     const msg = buildSOSMessage(
       womenSafetyUser?.name || 'SURAKSHAK User',
       locUrl,
@@ -455,8 +479,9 @@ export default function App(): React.JSX.Element {
         sent: 0,
         failed: 0,
         incidentId,
-        dialerStatus: dialerResult?.status,
+        dialerStatus,
         dialerTarget: dialerResult?.target || dialTarget,
+        dialerWarning: targetValidation.warning,
         smsStatus: 'failed',
         smsRecordId: rec.id,
         error: 'no_contacts',
@@ -478,8 +503,9 @@ export default function App(): React.JSX.Element {
         sent: personal.length,
         failed: 0,
         incidentId,
-        dialerStatus: dialerResult?.status,
+        dialerStatus,
         dialerTarget: dialerResult?.target || dialTarget,
+        dialerWarning: targetValidation.warning,
         smsStatus,
         smsComposerUrl,
         primaryContactName: primaryContact?.name,

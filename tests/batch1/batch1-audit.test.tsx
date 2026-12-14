@@ -11,6 +11,7 @@ import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useSOSStore } from '@/stores/sos.store';
+import { validateEmergencyDialTarget } from '@/utils/phone.utils';
 
 describe('Batch 1 Audit — Navigation, Stale GPS, Vehicle Filter & Bilingual Fake Call', () => {
   beforeEach(() => {
@@ -132,5 +133,21 @@ describe('Batch 1 Audit — Navigation, Stale GPS, Vehicle Filter & Bilingual Fa
     await waitFor(() => {
       expect(screen.getByText(/నేను మెయిన్ రోడ్ దగ్గర నడుస్తున్నాను/)).toBeInTheDocument();
     });
+
+    // Toggling Speaker off (earpiece mode) keeps call active without muting
+    fireEvent.click(screen.getByText('Speaker'));
+    expect(screen.queryByText('Muted')).not.toBeInTheDocument();
+  });
+
+  it('flags 11-digit 90596612006 as non_standard_configured without truncating and requires confirmation', () => {
+    const res = validateEmergencyDialTarget('90596612006');
+    expect(res.valid).toBe(true);
+    expect(res.normalized).toBe('90596612006');
+    expect(res.formatCategory).toBe('non_standard_configured');
+    expect(res.warning).toContain('11 digits');
+
+    const std = validateEmergencyDialTarget('9876543210');
+    expect(std.valid).toBe(true);
+    expect(std.formatCategory).toBe('indian_mobile');
   });
 });

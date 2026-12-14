@@ -74,6 +74,7 @@ export interface SurakshakNativePluginInterface {
   stopSpeaking(): Promise<{ stopped: boolean }>;
   startSpeechRecognition(options: { lang: string }): Promise<{ started: boolean; error?: string }>;
   stopSpeechRecognition(): Promise<{ stopped: boolean }>;
+  setSpeakerphoneOn(options: { enabled: boolean }): Promise<{ speaker: boolean }>;
   releaseAudioResources(): Promise<{ released: boolean }>;
   getBluetoothStatus(): Promise<{
     supported: boolean;

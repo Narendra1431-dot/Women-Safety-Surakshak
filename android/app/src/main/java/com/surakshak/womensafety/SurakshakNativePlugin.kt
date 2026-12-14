@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -666,6 +667,18 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     }
 
     @PluginMethod
+    fun setSpeakerphoneOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: true
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            am.mode = if (enabled) AudioManager.MODE_NORMAL else AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = enabled
+        }
+        call.resolve(JSObject().put("speaker", enabled))
+    }
+
+    @PluginMethod
     fun releaseAudioResources(call: PluginCall) {
         releaseAudioInternal()
         call.resolve(JSObject().put("released", true))
@@ -677,9 +690,16 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             tts?.shutdown()
             tts = null
             ttsReady = false
+            pendingSpeechText = null
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
             speechRecognizer = null
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                am.mode = AudioManager.MODE_NORMAL
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
         }
     }
 

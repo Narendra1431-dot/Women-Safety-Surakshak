@@ -22,8 +22,9 @@ export interface SOSSendOutcome {
   sent: number;
   failed: number;
   incidentId?: string;
-  dialerStatus?: DialerHandoffResult['status'];
+  dialerStatus?: DialerHandoffResult['status'] | 'confirmation_required';
   dialerTarget?: string;
+  dialerWarning?: string;
   smsStatus?: SMSDeliveryStatus;
   smsComposerUrl?: string;
   primaryContactName?: string;

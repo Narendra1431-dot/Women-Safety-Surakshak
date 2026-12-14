@@ -345,8 +345,13 @@ export function HomeScreen({
                   ? t('home.sosResultNoContacts')
                   : lastOutcome.error === 'duplicate_blocked'
                     ? 'Duplicate SOS trigger prevented during cooldown.'
-                    : 'Browser SMS handoff opens a message draft in your messaging app. It does not auto-send or confirm carrier delivery.'}
+                    : 'Browser/Android SMS handoff opens a message draft in your messaging app. It does not auto-send or confirm carrier delivery.'}
               </p>
+              {lastOutcome.dialerWarning && (
+                <p className="mt-1 rounded-lg bg-saffron/15 px-2.5 py-1.5 text-[11px] font-medium text-saffron">
+                  {lastOutcome.dialerWarning}
+                </p>
+              )}
               {lastOutcome.message && (
                 <p className="mt-1.5 whitespace-pre-line rounded-lg bg-white/70 p-2 font-mono text-[11px] text-ink dark:bg-black/30 dark:text-off-white">
                   {lastOutcome.message}
