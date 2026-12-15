@@ -1,0 +1,35 @@
+{
+  "appName": "Surakshak",
+  "applicationId": "com.surakshak.womensafety",
+  "versionName": "1.0.3",
+  "versionCode": 4,
+  "releaseDate": "2026-12-15",
+  "releaseStatus": "verified",
+  "buildType": "release",
+  "minAndroidSdk": 26,
+  "minAndroidVersion": "Android 8.0 (Oreo)",
+  "targetAndroidSdk": 35,
+  "supportedArchitectures": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86_64",
+    "x86"
+  ],
+  "officialWebsiteUrl": "https://surakshak-safety.vercel.app",
+  "downloadPagePath": "/download",
+  "githubRepoUrl": "https://github.com/Narendra1431-dot/Women-Sasety",
+  "githubReleasesUrl": "https://github.com/Narendra1431-dot/Women-Sasety/releases",
+  "apkDownloadUrl": "https://github.com/Narendra1431-dot/Women-Sasety/releases/latest/download/Surakshak-universal-release.apk",
+  "apkFallbackApiPath": "/api/download/latest.apk",
+  "apkFileName": "Surakshak-v1.0.3-universal-release.apk",
+  "apkSizeBytes": 5040484,
+  "apkSha256": "4e99a8c65eb17d475a13d76203f40d71b39fb4050429dadabdcf030e6b5f48c7",
+  "aabAvailable": true,
+  "iosAppStoreUrl": null,
+  "iosStatus": "pwa_available",
+  "releaseNotes": [
+    "Non-blocking battery, charging, health, and safe device telemetry in Emergency SOS",
+    "Smart Adaptive Battery Management with Emergency SOS Priority override",
+    "Real Nearby Help locations, BLE Women Safety Radar, Global 4-language i18n, and Natural Fake Call"
+  ]
+}

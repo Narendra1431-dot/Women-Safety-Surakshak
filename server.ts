@@ -978,6 +978,45 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     }
   });
 
+  router.get('/release/latest', (_req: Request, res: Response) => {
+    try {
+      const metaPath = path.resolve(process.cwd(), 'src/constants/release.json');
+      if (!fs.existsSync(metaPath)) {
+        res.status(404).json({ error: 'Release metadata not found' });
+        return;
+      }
+      const metadata = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>;
+      res.setHeader('Cache-Control', 'no-cache');
+      res.json(metadata);
+    } catch {
+      res.status(500).json({ error: 'Failed to load release metadata' });
+    }
+  });
+
+  router.get('/download/latest.apk', (_req: Request, res: Response) => {
+    const releaseApk = path.resolve(
+      process.cwd(),
+      'release-dist/Surakshak-v1.0-universal-release.apk',
+    );
+    if (!fs.existsSync(releaseApk)) {
+      res.status(404).json({ error: 'Signed universal release APK not found' });
+      return;
+    }
+    const metaPath = path.resolve(process.cwd(), 'src/constants/release.json');
+    let fileName = 'Surakshak-universal-release.apk';
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { apkFileName?: string };
+        if (meta.apkFileName) fileName = meta.apkFileName;
+      } catch {
+        // use default filename
+      }
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.sendFile(releaseApk);
+  });
+
   return router;
 }
 

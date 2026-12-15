@@ -22,4 +22,5 @@ export type AppRoute =
   | 'calculator'
   | 'radar'
   | 'diagnostics'
-  | 'cloud-sync';
+  | 'cloud-sync'
+  | 'download';

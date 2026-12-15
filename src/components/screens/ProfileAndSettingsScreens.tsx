@@ -3,6 +3,7 @@ import {
   Bell,
   Calculator,
   ChevronRight,
+  Copy,
   Download,
   Globe,
   History,
@@ -10,6 +11,7 @@ import {
   LogOut,
   Mic,
   Settings,
+  Share2,
   Shield,
   Users,
 } from 'lucide-react';
@@ -20,6 +22,15 @@ import { LANGUAGE_OPTIONS, languageLabel } from '@/constants/languages';
 import type { AppRoute } from '@/constants/routes';
 import { STORAGE_KEYS } from '@/constants/storage';
 import { changeLanguage } from '@/i18n';
+import {
+  buildTelegramShareUrl,
+  buildWhatsAppShareUrl,
+  copyOfficialLink,
+  DEFAULT_RELEASE_METADATA,
+  detectClientPlatform,
+  formatApkSize,
+  shareSurakshakApp,
+} from '@/services/distribution/share-download.service';
 import { useAuthStore } from '@/stores/auth.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -55,6 +66,9 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
   const [profileFeedback, setProfileFeedback] = useState<
     { kind: 'success' | 'error'; message: string } | null
   >();
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const clientPlatform = detectClientPlatform();
+  const releaseMeta = DEFAULT_RELEASE_METADATA;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const storedPhotoUrl = (() => {
@@ -414,6 +428,131 @@ export function ProfileScreen({ onNavigate, onOpenAuth }: ProfileScreenProps): R
           <Download className="h-4 w-4" />
           Download WomenSafety.zip (2.57 MB)
         </a>
+      </div>
+
+      {/* Option A — Share Surakshak */}
+      <div
+        data-testid="profile-share-card"
+        className="rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal"
+      >
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-shakti-purple/10 text-shakti-purple">
+            <Share2 className="h-5 w-5" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-ink dark:text-off-white">
+              {t('distribution.shareApp')}
+            </h2>
+            <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
+              {t('distribution.shareDescription')}
+            </p>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="profile-share-btn"
+            onClick={() => {
+              void shareSurakshakApp(releaseMeta).then((res) => {
+                if (res.status === 'copied') setShareFeedback(t('distribution.linkCopied'));
+                else if (res.status === 'shared') setShareFeedback(t('distribution.sharedSuccess'));
+                else if (res.status === 'unavailable')
+                  setShareFeedback(t('distribution.shareUnavailable'));
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-shakti-purple px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            {t('distribution.shareApp')}
+          </button>
+          <a
+            href={buildWhatsAppShareUrl(releaseMeta)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white"
+          >
+            WhatsApp
+          </a>
+          <a
+            href={buildTelegramShareUrl(releaseMeta)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white"
+          >
+            Telegram
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              void copyOfficialLink(releaseMeta).then((ok) => {
+                if (ok) setShareFeedback(t('distribution.linkCopied'));
+              });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-stone/20 px-3 py-2 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white cursor-pointer"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            {t('distribution.copyLink')}
+          </button>
+        </div>
+        {shareFeedback && (
+          <p className="mt-2 text-xs font-semibold text-forest-green">{shareFeedback}</p>
+        )}
+      </div>
+
+      {/* Option B — Download Surakshak */}
+      <div
+        data-testid="profile-download-card"
+        className="rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-shakti-purple/10 text-shakti-purple">
+              <Download className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-ink dark:text-off-white">
+                {t('distribution.downloadApp')}
+              </h2>
+              <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
+                {clientPlatform === 'ios'
+                  ? t('distribution.iosPwaNotice')
+                  : t('distribution.downloadSubtitle')}
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-shakti-purple/10 px-2.5 py-0.5 text-[10px] font-bold text-shakti-purple">
+            v{releaseMeta.versionName}
+          </span>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-stone dark:text-dark-text-secondary">
+          <span>
+            {t('distribution.releaseDate')}: <strong className="text-ink dark:text-off-white">{releaseMeta.releaseDate}</strong>
+          </span>
+          <span>
+            {t('distribution.apkSize')}: <strong className="text-ink dark:text-off-white">{formatApkSize(releaseMeta.apkSizeBytes)}</strong>
+          </span>
+          <span className="col-span-2">
+            {t('distribution.supportedAndroid')}: <strong className="text-ink dark:text-off-white">{releaseMeta.minAndroidVersion}+</strong>
+          </span>
+          <span className="col-span-2 break-all font-mono text-[10px]">
+            SHA-256: {releaseMeta.apkSha256}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="profile-open-download-btn"
+            onClick={() => onNavigate('download')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {clientPlatform === 'ios'
+              ? releaseMeta.iosAppStoreUrl
+                ? t('distribution.iosDownload')
+                : t('distribution.websiteVersion')
+              : t('distribution.downloadApk')}
+          </button>
+        </div>
       </div>
     </div>
   );

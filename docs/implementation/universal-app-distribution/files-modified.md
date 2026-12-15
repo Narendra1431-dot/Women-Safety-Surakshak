@@ -1,0 +1,15 @@
+# Files Modified
+
+- `public/manifest.webmanifest` (created)
+- `index.html` (added PWA manifest & Apple mobile web app meta tags)
+- `src/constants/release.json` (created centralized release metadata)
+- `src/constants/routes.ts` (added `'download'` route)
+- `src/services/distribution/share-download.service.ts` (created platform detection, sharing, validation, release metadata service)
+- `src/components/screens/DownloadScreen.tsx` (created responsive `/download` screen)
+- `src/components/screens/ProfileAndSettingsScreens.tsx` (added Share Surakshak & Download Surakshak cards)
+- `src/App.tsx` (wired `'download'` route and `/download` pathname initialization)
+- `src/i18n/locales/{en,te,hi,mr}.json` (added 30 `distribution.*` keys across all 4 languages)
+- `server.ts` (added `GET /api/release/latest` and `GET /api/download/latest.apk`)
+- `scripts/sync-release-metadata.mjs` (created post-build metadata & SHA-256 sync script)
+- `.github/workflows/release-android.yml` (created GitHub Release CI/CD workflow)
+- `tests/batch5/universal-distribution.test.tsx` (created 6 automated tests)

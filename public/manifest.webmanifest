@@ -1,0 +1,17 @@
+{
+  "name": "Surakshak — Women Safety",
+  "short_name": "Surakshak",
+  "description": "Women Safety app with Emergency SOS, BLE Radar, Nearby Help, Fake Call, and Adaptive Battery Management.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#140D24",
+  "theme_color": "#6B21A8",
+  "icons": [
+    {
+      "src": "/surakshak-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

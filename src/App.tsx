@@ -12,6 +12,7 @@ import { CalculatorDisguiseScreen } from '@/components/screens/CalculatorDisguis
 import { CommunityScreen, InfoHubScreen } from '@/components/screens/CommunityAndInfoScreens';
 import { CloudSyncScreen } from '@/components/screens/CloudSyncScreen';
 import { DiagnosticsScreen } from '@/components/screens/DiagnosticsScreen';
+import { DownloadScreen } from '@/components/screens/DownloadScreen';
 import { HomeScreen } from '@/components/screens/HomeScreen';
 import { MapScreen } from '@/components/screens/MapScreen';
 import {
@@ -133,7 +134,12 @@ export default function App(): React.JSX.Element {
   const isDisguiseUnlocked = useDisguiseStore((s) => s.isUnlockedThisSession);
   const setDisguiseEnabled = useDisguiseStore((s) => s.setEnabled);
 
-  const [routeStack, setRouteStack] = useState<AppRoute[]>(['home']);
+  const [routeStack, setRouteStack] = useState<AppRoute[]>(() => {
+    if (typeof window !== 'undefined' && window.location?.pathname === '/download') {
+      return ['home', 'download'];
+    }
+    return ['home'];
+  });
   const route = routeStack[routeStack.length - 1] ?? 'home';
   const [tapCount, setTapCount] = useState(0);
   const tapResetTimerRef = useRef<number | null>(null);
@@ -1215,6 +1221,7 @@ export default function App(): React.JSX.Element {
         )}
         {route === 'diagnostics' && <DiagnosticsScreen onBack={goBack} />}
         {route === 'cloud-sync' && <CloudSyncScreen onBack={goBack} />}
+        {route === 'download' && <DownloadScreen onBack={goBack} />}
       </main>
 
       {/* Bottom Tab Navigation (hidden when full-screen Radar is active; preserves 5 tabs) */}
