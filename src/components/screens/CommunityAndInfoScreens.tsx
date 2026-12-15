@@ -446,6 +446,28 @@ export function InfoHubScreen(): React.JSX.Element {
             );
           })}
         </div>
+
+        {/* Privacy Policy & Terms of Service (Play Store Readiness) */}
+        <div
+          data-testid="legal-privacy-terms-card"
+          className="rounded-3xl border border-stone/15 bg-white p-5 space-y-2.5 dark:border-dark-border dark:bg-charcoal"
+        >
+          <h2 className="text-sm font-extrabold text-ink dark:text-off-white">
+            {t('legal.title', 'Privacy Policy & Terms of Service')}
+          </h2>
+          <p className="text-xs leading-relaxed text-stone dark:text-dark-text-secondary">
+            {t(
+              'legal.privacySummary',
+              'Surakshak collects GPS location, emergency contacts, battery status, and optional audio/incident evidence solely for your safety workflows with explicit consent. We never collect IMEI, IMSI, SIM serial, MAC address, or Advertising ID.',
+            )}
+          </p>
+          <p className="text-xs leading-relaxed text-stone dark:text-dark-text-secondary">
+            {t(
+              'legal.termsSummary',
+              'Emergency SOS, Nearby Help, and Safety Radar supplement — and do not replace — official emergency services (112). Automated SMS and calls depend on Android permissions and mobile network availability.',
+            )}
+          </p>
+        </div>
       </div>
     );
   }

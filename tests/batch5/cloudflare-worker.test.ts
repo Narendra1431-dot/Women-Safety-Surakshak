@@ -61,10 +61,28 @@ describe('Cloudflare Worker API Adapter', () => {
     );
     expect(postRes.status).toBe(201);
     const postJson = (await postRes.json()) as {
-      post: { approximateLocation: string; authorName: string };
+      post: { id: string; approximateLocation: string; authorName: string };
     };
     expect(postJson.post.authorName).toBe('Anonymous Member');
     expect(postJson.post.approximateLocation).toBe('Near 17.39, 78.49 (~1 km area)');
+
+    const interactRes = await worker.fetch(
+      new Request(`https://surakshak.example/api/community/posts/${postJson.post.id}/interact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'helpful' }),
+      }),
+      {},
+    );
+    expect(interactRes.status).toBe(200);
+    const interactJson = (await interactRes.json()) as { helpfulCount: number };
+    expect(interactJson.helpfulCount).toBe(1);
+
+    const optRes = await worker.fetch(
+      new Request('https://surakshak.example/api/health', { method: 'OPTIONS' }),
+      {},
+    );
+    expect(optRes.status).toBe(204);
 
     const ac = new AbortController();
     const sseRes = await worker.fetch(

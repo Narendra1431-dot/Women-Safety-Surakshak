@@ -1,3 +1,4 @@
+import { buildAuthorizedHeaders } from '@/services/cloud/auth-headers';
 import type { Language } from '@/types/user.types';
 
 export interface VerifiedSurakshakUser {
@@ -52,11 +53,8 @@ export interface IncomingSosAlertEvent {
 
 const OFFLINE_MSG_QUEUE_KEY = 'surakshak_radar_offline_msgs';
 
-function authHeaders(userId: string): Record<string, string> {
-  return {
-    'Content-Type': 'application/json',
-    'x-user-id': userId || 'guest_user',
-  };
+async function authHeaders(userId: string): Promise<Record<string, string>> {
+  return buildAuthorizedHeaders(userId);
 }
 
 export function buildLocalizedRadarSosMessage(params: {
@@ -148,7 +146,7 @@ export async function publishRadarPresence(
   try {
     const res = await fetch('/api/radar/presence', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify(payload),
     });
     return res.ok;
@@ -170,7 +168,7 @@ export async function resolveNearbySurakshakUsers(
   try {
     const res = await fetch('/api/radar/resolve', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({
         bleTokens: payload.bleTokens,
         latitude: payload.latitude ?? undefined,
@@ -195,7 +193,7 @@ export async function sendConnectionRequestApi(
   try {
     const res = await fetch('/api/radar/connections/request', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ targetUserId, displayName }),
     });
     return res.ok;
@@ -213,7 +211,7 @@ export async function respondConnectionRequestApi(
   try {
     const res = await fetch('/api/radar/connections/respond', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ fromUserId, accepted }),
     });
     return res.ok;
@@ -237,7 +235,7 @@ export async function sendRadarMessageApi(
   try {
     const res = await fetch('/api/radar/messages', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -258,7 +256,7 @@ export async function fetchRadarMessagesApi(
   if (typeof fetch !== 'function') return [];
   try {
     const res = await fetch(`/api/radar/messages/${encodeURIComponent(peerId)}`, {
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { messages?: RadarChatMessage[] };
@@ -273,7 +271,7 @@ export async function blockRadarUserApi(userId: string, targetUserId: string): P
   try {
     const res = await fetch('/api/radar/block', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ targetUserId }),
     });
     return res.ok;
@@ -291,7 +289,7 @@ export async function reportRadarUserApi(
   try {
     const res = await fetch('/api/radar/report', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ targetUserId, reason }),
     });
     return res.ok;
@@ -322,7 +320,7 @@ export async function broadcastRadarSosApi(
   try {
     const res = await fetch('/api/radar/sos', {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify(payload),
     });
     if (!res.ok) return { ok: false, inAppSentCount: 0, pushAcceptedCount: 0 };
@@ -347,7 +345,7 @@ export async function acknowledgeRadarSosApi(
   try {
     const res = await fetch(`/api/radar/sos/${encodeURIComponent(sosEventId)}/acknowledge`, {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ displayName, note }),
     });
     return res.ok;
@@ -370,7 +368,7 @@ export async function updateRadarSosLocationApi(
   try {
     const res = await fetch(`/api/radar/sos/${encodeURIComponent(sosEventId)}/location`, {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify(payload),
     });
     return res.ok;
@@ -388,7 +386,7 @@ export async function endRadarSosApi(
   try {
     const res = await fetch(`/api/radar/sos/${encodeURIComponent(sosEventId)}/end`, {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ reason }),
     });
     return res.ok;

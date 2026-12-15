@@ -31,12 +31,22 @@ const seenIncidentIds = new Map<string, string>();
 const sseWriters = new Set<WritableStreamDefaultWriter<Uint8Array>>();
 const encoder = new TextEncoder();
 
-function jsonResponse(data: unknown, status = 200): Response {
+function corsHeaders(request?: Request): Record<string, string> {
+  const origin = request?.headers.get('Origin') ?? '*';
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id',
+  };
+}
+
+function jsonResponse(data: unknown, status = 200, request?: Request): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-cache',
+      ...corsHeaders(request),
     },
   });
 }
@@ -186,6 +196,10 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
 
+    if (request.method === 'OPTIONS' && pathname.startsWith('/api/')) {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
     if (pathname === '/api/health') {
       return jsonResponse({
         ok: true,
@@ -273,6 +287,35 @@ export default {
       if (incidentId) seenIncidentIds.set(incidentId, post.id);
       await broadcastSse('new_post', post);
       return jsonResponse({ post }, 201);
+    }
+
+    if (pathname.startsWith('/api/community/posts/') && pathname.endsWith('/interact') && request.method === 'POST') {
+      const postId = pathname.slice('/api/community/posts/'.length, -'/interact'.length);
+      const post = communityPosts.find((p) => p.id === postId);
+      if (!post) return jsonResponse({ error: 'Post not found' }, 404, request);
+      const body = (await request.json().catch(() => ({}))) as { action?: string };
+      if (body.action === 'helpful') post.helpfulCount += 1;
+      else if (body.action === 'outdated') post.outdatedCount += 1;
+      else if (body.action === 'report') {
+        post.reportCount += 1;
+        if (post.reportCount >= 3) post.isHidden = true;
+      } else {
+        return jsonResponse({ error: 'Unsupported action' }, 400, request);
+      }
+      await broadcastSse('post_updated', {
+        id: post.id,
+        helpfulCount: post.helpfulCount,
+        outdatedCount: post.outdatedCount,
+        reportCount: post.reportCount,
+        isHidden: post.isHidden,
+      });
+      return jsonResponse({
+        id: post.id,
+        helpfulCount: post.helpfulCount,
+        outdatedCount: post.outdatedCount,
+        reportCount: post.reportCount,
+        isHidden: post.isHidden,
+      }, 200, request);
     }
 
     if (pathname.startsWith('/api/')) {

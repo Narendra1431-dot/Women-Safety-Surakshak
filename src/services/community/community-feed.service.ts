@@ -1,3 +1,5 @@
+import { buildAuthorizedHeaders } from '@/services/cloud/auth-headers';
+
 export interface RemoteCommunityPost {
   id: string;
   incidentId?: string | null;
@@ -19,11 +21,8 @@ export interface RemoteCommunityPost {
   pendingSync?: boolean;
 }
 
-function authHeaders(userId: string): Record<string, string> {
-  return {
-    'Content-Type': 'application/json',
-    'x-user-id': userId || 'guest_user',
-  };
+async function authHeaders(userId: string): Promise<Record<string, string>> {
+  return buildAuthorizedHeaders(userId);
 }
 
 export async function fetchRemoteCommunityPosts(
@@ -37,7 +36,7 @@ export async function fetchRemoteCommunityPosts(
     if (opts?.offset) params.set('offset', String(opts.offset));
     if (opts?.city) params.set('city', opts.city);
     const res = await fetch(`/api/community/posts?${params.toString()}`, {
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
     });
     if (!res.ok) return { posts: [], hasMore: false };
     const data = (await res.json()) as { posts?: RemoteCommunityPost[]; hasMore?: boolean };
@@ -69,7 +68,7 @@ export async function publishConfirmedIncidentToCommunity(params: {
   try {
     const res = await fetch('/api/community/posts', {
       method: 'POST',
-      headers: authHeaders(params.userId),
+      headers: await authHeaders(params.userId),
       body: JSON.stringify({
         incidentId: params.incidentId,
         authorName: params.authorName,
@@ -108,7 +107,7 @@ export async function interactWithRemoteCommunityPost(
   try {
     const res = await fetch(`/api/community/posts/${encodeURIComponent(postId)}/interact`, {
       method: 'POST',
-      headers: authHeaders(userId),
+      headers: await authHeaders(userId),
       body: JSON.stringify({ action }),
     });
     if (!res.ok) return { ok: false };

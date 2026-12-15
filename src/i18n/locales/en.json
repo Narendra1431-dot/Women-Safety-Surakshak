@@ -985,5 +985,10 @@
     "setSecondary": "Set Secondary",
     "helpful": "Helpful",
     "markOutdated": "Outdated"
+  },
+  "legal": {
+    "title": "Privacy Policy & Terms of Service",
+    "privacySummary": "Surakshak collects GPS location, emergency contacts, battery status, and optional audio/incident evidence solely for your safety workflows with explicit consent. We never collect IMEI, IMSI, SIM serial, MAC address, or Advertising ID.",
+    "termsSummary": "Emergency SOS, Nearby Help, and Safety Radar supplement — and do not replace — official emergency services (112). Automated SMS and calls depend on Android permissions and mobile network availability."
   }
 }
