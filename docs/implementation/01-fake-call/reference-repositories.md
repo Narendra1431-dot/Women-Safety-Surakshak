@@ -1,0 +1,10 @@
+# Bug 01: Fake Call — Reference Repository Research
+
+## Comparison Matrix
+
+| Reference | URL | License | Tech Stack | Relevant Modules | Adopted Concepts | Rejected / Not Copied & Why |
+|---|---|---|---|---|---|---|
+| **Phony** | `https://github.com/DDOneApps/Phony` | GPL-3.0 | Android / Kotlin (`TelecomManager`) | Incoming call simulation UX, caller label presentation, ringtone/answer/decline lifecycle | Clear simulated incoming call presentation, immediate ringtone, clean stop on answer/decline | **Rejected code reuse & TelecomManager self-managed calls**: GPL-3.0 is copyleft-incompatible without license approval, and `TelecomManager` risks misleading real-call system history. |
+| **Pipecat** | `https://github.com/pipecat-ai/pipecat` | BSD-2-Clause | Python real-time voice AI pipeline | Turn-based STT → Context Aggregator → LLM/Responder → TTS → Audio Output + barge-in cancellation | Turn-based context aggregation (`history`, `usedLines`, `topic`), clean TTS cancellation & barge-in state transitions | **Rejected Python sidecar / WebRTC server**: Adding a separate Python runtime increases operational complexity, battery drain, and breaks offline-first Android reliability. |
+| **Android Telecom Docs** | `https://developer.android.com/develop/connectivity/telecom` | Apache-2.0 (Docs/SDK) | Android SDK (`AudioManager`, `TextToSpeech`, `SpeechRecognizer`) | `AudioFocusRequest` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), speakerphone routing, lifecycle cleanup | Transient audio focus request/abandon, `setSpeakerphoneOn`, `onDestroy` resource release | **No real Telecom call**: Product design explicitly requires a clearly disclosed simulated call (`Simulated Safety Call • Not a Real Call`). |
+| **i18next / react-i18next** | `https://github.com/i18next/react-i18next` | MIT | React + TypeScript | Existing `src/i18n/` setup | Reuse existing `useTranslation()` and `en/te/hi/mr.json` locale bundles | **No new i18n library**: Avoided redundant dependencies (`i18next-http-backend` unnecessary for offline-bundled APK locales). |

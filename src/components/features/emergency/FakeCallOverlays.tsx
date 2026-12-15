@@ -20,9 +20,13 @@ import {
   type FakeCallLanguage,
   type FakeCallSessionContext,
   type FakeCallTurn,
+  type FakeCallVoiceGender,
   type FakeCallVoiceProfile,
   generateNextCallerResponse,
+  getDefaultVoiceProfileForGender,
   nextVoiceProfile,
+  normalizeFakeCallLanguage,
+  requestOnlineFakeCallReply,
   speakFakeCallLine,
   stopFakeCallAudio,
 } from '@/services/emergency/fakecall.conversation';
@@ -46,6 +50,13 @@ export function FakeCallScheduler({
   const [callerName, setCallerName] = useState('Maa');
   const [callerNumber, setCallerNumber] = useState('Simulated (+91 90000 00000)');
   const [delaySeconds, setDelaySeconds] = useState<number>(0);
+  const [voiceGender, setVoiceGender] = useState<FakeCallVoiceGender>(() => {
+    try {
+      return localStorage.getItem('ws_fakecall_voice_gender') === 'male' ? 'male' : 'female';
+    } catch {
+      return 'female';
+    }
+  });
   const ringtoneVolume = useSafetySettingsStore((s) => s.fakeCallRingtoneVolume);
   const updateSafetySettings = useSafetySettingsStore((s) => s.updateSettings);
 
@@ -157,6 +168,40 @@ export function FakeCallScheduler({
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-stone dark:text-dark-text-secondary">
+              {t('ui.fakeCallVoiceLabel', 'Voice')}
+            </label>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {(['female', 'male'] as const).map((g) => {
+                const selected = voiceGender === g;
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => {
+                      setVoiceGender(g);
+                      try {
+                        localStorage.setItem('ws_fakecall_voice_gender', g);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                      selected
+                        ? 'border-[#059669] bg-[#059669]/10 text-[#059669]'
+                        : 'border-stone/20 text-stone hover:bg-off-white dark:border-dark-border dark:text-dark-text-secondary'
+                    }`}
+                  >
+                    {g === 'female'
+                      ? t('ui.fakeCallFemaleVoice', 'Female')
+                      : t('ui.fakeCallMaleVoice', 'Male')}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -180,15 +225,19 @@ export function FakeCallScheduler({
 function FakeCallFemaleAvatar({
   state,
   callerName,
+  gender = 'female',
 }: {
   state: FakeCallAvatarState;
   callerName: string;
+  gender?: FakeCallVoiceGender;
 }): React.JSX.Element {
+  const { t } = useTranslation();
   const isSpeaking = state === 'SPEAKING';
   const isListening = state === 'LISTENING';
   const isThinking = state === 'THINKING';
   const isRinging = state === 'INCOMING';
   const isMuted = state === 'MUTED';
+  const isMale = gender === 'male';
 
   return (
     <div
@@ -228,23 +277,36 @@ function FakeCallFemaleAvatar({
             </linearGradient>
           </defs>
           {/* Hair back & waves */}
-          <path
-            d="M20 44 C20 18, 76 18, 76 44 L79 76 C79 81, 68 84, 48 84 C28 84, 17 81, 17 76 Z"
-            fill="url(#fcHair)"
-          />
+          {!isMale && (
+            <path
+              d="M20 44 C20 18, 76 18, 76 44 L79 76 C79 81, 68 84, 48 84 C28 84, 17 81, 17 76 Z"
+              fill="url(#fcHair)"
+            />
+          )}
           {/* Neck & shoulders */}
           <rect x="42" y="63" width="12" height="12" rx="5" fill="#e5ae87" />
-          <path d="M22 92 C24 72, 72 72, 74 92 Z" fill="#6d28d9" />
+          <path d="M22 92 C24 72, 72 72, 74 92 Z" fill={isMale ? '#1d4ed8' : '#6d28d9'} />
           {/* Earrings */}
-          <circle cx="28" cy="52" r="2.1" fill="#fbbf24" />
-          <circle cx="68" cy="52" r="2.1" fill="#fbbf24" />
+          {!isMale && (
+            <>
+              <circle cx="28" cy="52" r="2.1" fill="#fbbf24" />
+              <circle cx="68" cy="52" r="2.1" fill="#fbbf24" />
+            </>
+          )}
           {/* Face */}
           <ellipse cx="48" cy="46" rx="19" ry="22" fill="url(#fcSkin)" />
           {/* Subtle blush */}
-          <ellipse cx="36" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
-          <ellipse cx="60" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
-          {/* Hair bangs */}
-          <path d="M29 37 C33 21, 63 21, 67 37 C59 29, 37 29, 29 37 Z" fill="url(#fcHair)" />
+          {!isMale && (
+            <>
+              <ellipse cx="36" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
+              <ellipse cx="60" cy="51" rx="3.5" ry="1.8" fill="#f43f5e" opacity="0.18" />
+            </>
+          )}
+          {/* Hair */}
+          <path
+            d={isMale ? 'M28 38 C30 18, 66 18, 68 38 C60 28, 36 28, 28 38 Z' : 'M29 37 C33 21, 63 21, 67 37 C59 29, 37 29, 29 37 Z'}
+            fill="url(#fcHair)"
+          />
           {/* Eyes */}
           <ellipse cx="41" cy="44" rx="2.5" ry={isThinking ? 1.5 : 2.5} fill="#1f2937" />
           <ellipse cx="55" cy="44" rx="2.5" ry={isThinking ? 1.5 : 2.5} fill="#1f2937" />
@@ -266,7 +328,7 @@ function FakeCallFemaleAvatar({
             strokeLinecap="round"
           />
           {/* Bindi */}
-          <circle cx="48" cy="36.5" r="1.4" fill="#be123c" />
+          {!isMale && <circle cx="48" cy="36.5" r="1.4" fill="#be123c" />}
           {/* Mouth: animated ellipse ONLY when SPEAKING */}
           {isSpeaking ? (
             <ellipse
@@ -293,18 +355,18 @@ function FakeCallFemaleAvatar({
         className="mt-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/85"
       >
         {state === 'SPEAKING'
-          ? 'Speaking'
+          ? t('ui.fakeCallSpeaking', 'Speaking')
           : state === 'LISTENING'
-            ? 'Listening'
+            ? t('ui.fakeCallListening', 'Listening')
             : state === 'THINKING'
-              ? 'Thinking'
+              ? t('ui.fakeCallThinking', 'Thinking')
               : state === 'MUTED'
-                ? 'Mic Muted'
+                ? t('ui.fakeCallMutedState', 'Mic Muted')
                 : state === 'INCOMING'
-                  ? 'Ringing'
+                  ? t('ui.fakeCallRinging', 'Ringing')
                   : state === 'ENDED'
-                    ? 'Call ended'
-                    : 'Connected'}
+                    ? t('ui.fakeCallEnded', 'Call ended')
+                    : t('ui.fakeCallConnected', 'Connected')}
       </span>
     </div>
   );
@@ -325,19 +387,30 @@ export function IncomingCallOverlay({
   onAnswer,
   onDecline,
 }: IncomingCallOverlayProps): React.JSX.Element | null {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [answered, setAnswered] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [language, setLanguage] = useState<FakeCallLanguage>('en');
+  const [language, setLanguage] = useState<FakeCallLanguage>(() =>
+    normalizeFakeCallLanguage(i18n.language),
+  );
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeaker, setIsSpeaker] = useState(true);
   const [isListening, setIsListening] = useState(false);
-  const [voiceProfile, setVoiceProfile] = useState<FakeCallVoiceProfile>(FAKE_CALL_VOICE_PROFILES[0]!);
+  const [voiceProfile, setVoiceProfile] = useState<FakeCallVoiceProfile>(() => {
+    try {
+      const saved = localStorage.getItem('ws_fakecall_voice_gender');
+      return getDefaultVoiceProfileForGender(saved === 'male' ? 'male' : 'female');
+    } catch {
+      return FAKE_CALL_VOICE_PROFILES[0]!;
+    }
+  });
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [turns, setTurns] = useState<FakeCallTurn[]>([]);
   const [avatarState, setAvatarState] = useState<FakeCallAvatarState>('IDLE');
 
-  const ctxRef = useRef<FakeCallSessionContext>(createFakeCallContext(callerName, 'en'));
+  const ctxRef = useRef<FakeCallSessionContext>(
+    createFakeCallContext(callerName, normalizeFakeCallLanguage(i18n.language)),
+  );
   const silenceTimerRef = useRef<number | null>(null);
   const autoListenTimerRef = useRef<number | null>(null);
   const speakTimerRef = useRef<number | null>(null);
@@ -420,10 +493,26 @@ export function IncomingCallOverlay({
     endedOnceRef.current = false;
     isTtsSpeakingRef.current = false;
     lastHandledSpeechRef.current = null;
+    const globalLang = normalizeFakeCallLanguage(i18n.language);
+    setLanguage(globalLang);
+    try {
+      const savedGender = localStorage.getItem('ws_fakecall_voice_gender');
+      setVoiceProfile(getDefaultVoiceProfileForGender(savedGender === 'male' ? 'male' : 'female'));
+    } catch {
+      // keep existing profile
+    }
     setAvatarState('INCOMING');
-    ctxRef.current = createFakeCallContext(callerName, language);
+    ctxRef.current = createFakeCallContext(callerName, globalLang);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, callerName, clearTimers, cleanupListenersAndRec]);
+
+  useEffect(() => {
+    const globalLang = normalizeFakeCallLanguage(i18n.language);
+    setLanguage(globalLang);
+    if (visible) {
+      ctxRef.current = { ...ctxRef.current, language: globalLang };
+    }
+  }, [i18n.language, visible]);
 
   useEffect(() => {
     if (visible) {
@@ -530,7 +619,11 @@ export function IncomingCallOverlay({
       const sessionId = ctxRef.current.sessionId;
       setAvatarState('THINKING');
 
-      const { line, nextContext } = generateNextCallerResponse(ctxRef.current, userText, options);
+      const { line, nextContext } =
+        userText !== null && !options?.isSilenceTimeout && !options?.isOffline
+          ? await requestOnlineFakeCallReply(ctxRef.current, userText, voiceProfile.gender)
+          : generateNextCallerResponse(ctxRef.current, userText, options);
+      if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
       ctxRef.current = nextContext;
 
       if (!line) {
@@ -583,7 +676,7 @@ export function IncomingCallOverlay({
             isTtsSpeakingRef.current = false;
             setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
             scheduleAutoListen(sessionId, 350);
-          }, 4500);
+          }, Math.max(4500, line.length * 95));
         } else {
           isTtsSpeakingRef.current = false;
           setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
@@ -753,8 +846,25 @@ export function IncomingCallOverlay({
 
   const handleRepeat = (): void => {
     const last = ctxRef.current.lastCallerLine;
-    if (!last) return;
-    void speakFakeCallLine(last, language, isMuted, voiceProfile);
+    if (!last || !activeCallRef.current || isMuted || sosAudioSuppressor.isSuppressed()) return;
+    const sessionId = ctxRef.current.sessionId;
+    clearTimers();
+    cleanupListenersAndRec();
+    setIsListening(false);
+    isTtsSpeakingRef.current = true;
+    void speakFakeCallLine(last, language, isMuted, voiceProfile, {
+      onStart: () => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+        isTtsSpeakingRef.current = true;
+        setAvatarState('SPEAKING');
+      },
+      onEnd: () => {
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+        isTtsSpeakingRef.current = false;
+        setAvatarState('ANSWERED');
+        scheduleAutoListen(sessionId, 350);
+      },
+    });
   };
 
   const handleVoicePointerDown = (): void => {
@@ -792,12 +902,12 @@ export function IncomingCallOverlay({
     >
       <div className="w-full max-w-md text-center">
         <span className="inline-block rounded-full bg-amber-500/20 px-3 py-1 text-[10px] font-bold uppercase tracking-widest text-amber-300">
-          Simulated Safety Call • Not a Real Call
+          {t('ui.fakeCallSimulatedBadge', 'Simulated Safety Call • Not a Real Call')}
         </span>
         <p className="mt-2 text-xs font-medium uppercase tracking-widest text-emerald-400">
           {answered ? t('emergency.inCall') : t('emergency.incomingCall')}
         </p>
-        <FakeCallFemaleAvatar state={avatarState} callerName={callerName} />
+        <FakeCallFemaleAvatar state={avatarState} callerName={callerName} gender={voiceProfile.gender} />
         <h2 className="mt-3 text-2xl font-bold">{callerName}</h2>
         <p className="mt-1 text-xs text-white/70 tabular-nums">
           {answered ? `${callerNumber} • ${formatSecondsAsClock(elapsed)}` : callerNumber}
@@ -818,7 +928,7 @@ export function IncomingCallOverlay({
                 }`}
               >
                 <span className="font-bold uppercase text-[10px] opacity-75">
-                  {turn.speaker === 'caller' ? callerName : 'You'}:{' '}
+                  {turn.speaker === 'caller' ? callerName : t('ui.fakeCallYou', 'You')}:{' '}
                 </span>
                 <span>{turn.text}</span>
               </div>
@@ -848,7 +958,7 @@ export function IncomingCallOverlay({
               }`}
             >
               {isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-              {isMuted ? 'Muted' : 'Mute'}
+              {isMuted ? t('ui.fakeCallMutedBtn', 'Muted') : t('ui.fakeCallMute', 'Mute')}
             </button>
 
             <button
@@ -865,7 +975,7 @@ export function IncomingCallOverlay({
               }`}
             >
               {isSpeaker ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              Speaker
+              {t('ui.fakeCallSpeaker', 'Speaker')}
             </button>
 
             <button
@@ -874,7 +984,7 @@ export function IncomingCallOverlay({
               className="flex flex-col items-center gap-1 rounded-xl bg-white/10 py-2.5 text-white cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              Repeat
+              {t('ui.fakeCallRepeat', 'Repeat')}
             </button>
 
             <button
@@ -898,17 +1008,45 @@ export function IncomingCallOverlay({
               className="flex-1 rounded-xl bg-white/10 px-3 py-2.5 text-left text-xs text-white cursor-pointer select-none"
             >
               <span className="block font-bold">
-                Voice: {voiceProfile.label}
+                {t('ui.fakeCallVoiceLabel', 'Voice')}: {voiceProfile.label}
               </span>
               <span className="block text-[10px] text-white/70">
-                Long-press (0.6s) to switch voice • {isListening ? 'Listening automatically…' : 'Auto-listening active'}
+                {t('ui.fakeCallVoiceHint', 'Long-press (0.6s) to switch voice')} •{' '}
+                {isListening
+                  ? t('ui.fakeCallListeningAuto', 'Listening automatically…')
+                  : t('ui.fakeCallAutoListeningActive', 'Auto-listening active')}
               </span>
+            </button>
+            <button
+              type="button"
+              data-testid="fakecall-gender-btn"
+              onClick={() => {
+                const nextGender: FakeCallVoiceGender =
+                  voiceProfile.gender === 'female' ? 'male' : 'female';
+                setVoiceProfile(getDefaultVoiceProfileForGender(nextGender));
+                try {
+                  localStorage.setItem('ws_fakecall_voice_gender', nextGender);
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              className="rounded-xl bg-white/15 px-3 py-3 text-xs font-semibold text-white cursor-pointer"
+            >
+              {voiceProfile.gender === 'female'
+                ? t('ui.fakeCallFemaleVoice', 'Female')
+                : t('ui.fakeCallMaleVoice', 'Male')}
             </button>
             <button
               type="button"
               onClick={() =>
                 handleUserSpeech(
-                  language === 'te' ? 'నేను మెయిన్ రోడ్ దగ్గర నడుస్తున్నాను' : 'I am walking near the main road',
+                  language === 'te'
+                    ? 'నేను మెయిన్ రోడ్ దగ్గర నడుస్తున్నాను'
+                    : language === 'hi'
+                      ? 'मैं मुख्य सड़क के पास चल रही हूँ'
+                      : language === 'mr'
+                        ? 'मी मुख्य रस्त्याजवळ चालत आहे'
+                        : 'I am walking near the main road',
                 )
               }
               className="rounded-xl bg-white/15 px-3 py-3 text-xs font-semibold text-white cursor-pointer"

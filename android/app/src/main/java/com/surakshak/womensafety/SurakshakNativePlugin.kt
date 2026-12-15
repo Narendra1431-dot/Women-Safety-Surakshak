@@ -117,6 +117,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var pendingSpeechText: String? = null
     private var pendingSpeechLang: String = "en"
     private var pendingSpeechRate: Float = 1.0f
+    private var pendingSpeechPitch: Float = 1.0f
+    private var pendingSpeechGender: String = "female"
     private var pendingSpeechVolume: Float = 1.0f
     private var speechRecognizer: SpeechRecognizer? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -973,11 +975,15 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             if (!pendingText.isNullOrBlank()) {
                 val lang = pendingSpeechLang
                 val rate = pendingSpeechRate
+                val pitch = pendingSpeechPitch
+                val gender = pendingSpeechGender
                 val vol = pendingSpeechVolume
                 pendingSpeechText = null
                 val locale = resolveTtsLocale(lang)
                 tts?.language = locale
+                applyTtsVoiceForGender(locale, gender)
                 tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                tts?.setPitch(pitch.coerceIn(0.6f, 1.6f))
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol.coerceIn(0.0f, 1.0f))
                 }
@@ -1014,11 +1020,40 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun applyTtsVoiceForGender(locale: Locale, gender: String) {
+        val engine = tts ?: return
+        try {
+            val voices = engine.voices ?: return
+            val langMatches = voices.filter { v ->
+                v.locale?.language == locale.language && !v.isNetworkConnectionRequired
+            }
+            val pool = if (langMatches.isNotEmpty()) langMatches else voices.filter { it.locale?.language == locale.language }
+            if (pool.isEmpty()) return
+            val targetFemale = gender.lowercase() != "male"
+            val matched = pool.firstOrNull { v ->
+                val name = v.name.lowercase()
+                val feats = v.features?.joinToString(" ")?.lowercase() ?: ""
+                if (targetFemale) {
+                    name.contains("female") || name.contains("-f-") || name.endsWith("f") || feats.contains("female")
+                } else {
+                    name.contains("male") || name.contains("-m-") || name.endsWith("m") || feats.contains("male")
+                }
+            }
+            if (matched != null) {
+                engine.voice = matched
+            }
+        } catch (_: Exception) {
+            // Gracefully fall back to default engine voice + pitch adjustment
+        }
+    }
+
     @PluginMethod
     fun speakText(call: PluginCall) {
         val text = call.getString("text") ?: ""
         val lang = call.getString("lang") ?: "en"
         val rate = call.getFloat("rate") ?: 1.0f
+        val pitch = call.getFloat("pitch") ?: 1.0f
+        val voiceGender = call.getString("voiceGender") ?: "female"
         val volume = call.getFloat("volume") ?: 1.0f
         val queueMode = call.getString("queueMode") ?: "flush"
         val utteranceId = call.getString("utteranceId") ?: "surakshak_utt_${System.currentTimeMillis()}"
@@ -1031,6 +1066,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 pendingSpeechText = text
                 pendingSpeechLang = lang
                 pendingSpeechRate = rate
+                pendingSpeechPitch = pitch
+                pendingSpeechGender = voiceGender
                 pendingSpeechVolume = volume
                 tts = TextToSpeech(context, this)
                 call.resolve(JSObject().put("queued", true).put("initializing", true))
@@ -1040,6 +1077,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 pendingSpeechText = text
                 pendingSpeechLang = lang
                 pendingSpeechRate = rate
+                pendingSpeechPitch = pitch
+                pendingSpeechGender = voiceGender
                 pendingSpeechVolume = volume
                 call.resolve(JSObject().put("queued", true).put("initializing", true))
                 return@post
@@ -1050,7 +1089,9 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             if (fallbackUsed) {
                 tts?.setLanguage(Locale("en", "IN"))
             }
+            applyTtsVoiceForGender(locale, voiceGender)
             tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+            tts?.setPitch(pitch.coerceIn(0.6f, 1.6f))
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.0f, 1.0f))
             }

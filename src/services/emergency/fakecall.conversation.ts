@@ -4,6 +4,16 @@ import type { Language } from '@/types/user.types';
 
 export type FakeCallLanguage = Language;
 
+export type FakeCallVoiceGender = 'female' | 'male';
+
+export function normalizeFakeCallLanguage(lang: string | undefined): FakeCallLanguage {
+  const base = (lang ?? 'en').toLowerCase().split('-')[0];
+  if (base === 'te' || base === 'hi' || base === 'mr' || base === 'en') {
+    return base;
+  }
+  return 'en';
+}
+
 export type FakeCallAvatarState =
   | 'IDLE'
   | 'INCOMING'
@@ -15,21 +25,27 @@ export type FakeCallAvatarState =
   | 'ENDED';
 
 export interface FakeCallVoiceProfile {
-  id: 'calm_guardian' | 'firm_family' | 'reassuring_friend';
+  id: 'calm_guardian' | 'firm_family' | 'reassuring_friend' | 'calm_brother';
   label: string;
+  gender: FakeCallVoiceGender;
   pitch: number;
   rate: number;
 }
 
 export const FAKE_CALL_VOICE_PROFILES: readonly FakeCallVoiceProfile[] = [
-  { id: 'calm_guardian', label: 'Calm Guardian', pitch: 1.08, rate: 0.96 },
-  { id: 'firm_family', label: 'Firm Family', pitch: 0.96, rate: 1.0 },
-  { id: 'reassuring_friend', label: 'Reassuring Friend', pitch: 1.14, rate: 0.98 },
+  { id: 'calm_guardian', label: 'Calm Guardian', gender: 'female', pitch: 1.08, rate: 0.96 },
+  { id: 'firm_family', label: 'Firm Family', gender: 'male', pitch: 0.82, rate: 0.96 },
+  { id: 'reassuring_friend', label: 'Reassuring Friend', gender: 'female', pitch: 1.14, rate: 0.98 },
+  { id: 'calm_brother', label: 'Calm Brother', gender: 'male', pitch: 0.86, rate: 0.97 },
 ];
 
 export function nextVoiceProfile(currentId: FakeCallVoiceProfile['id']): FakeCallVoiceProfile {
   const idx = FAKE_CALL_VOICE_PROFILES.findIndex((v) => v.id === currentId);
   return FAKE_CALL_VOICE_PROFILES[(idx + 1) % FAKE_CALL_VOICE_PROFILES.length]!;
+}
+
+export function getDefaultVoiceProfileForGender(gender: FakeCallVoiceGender): FakeCallVoiceProfile {
+  return FAKE_CALL_VOICE_PROFILES.find((v) => v.gender === gender) ?? FAKE_CALL_VOICE_PROFILES[0]!;
 }
 
 export interface FakeCallTurn {
@@ -81,6 +97,15 @@ type ReplyKey =
   | 'unsafeGuidance'
   | 'generalFollowUp'
   | 'checkInAgain'
+  | 'casualNothingMuch'
+  | 'casualFoodCheck'
+  | 'casualFoodDetails'
+  | 'casualTeaCoffee'
+  | 'casualDayCheck'
+  | 'casualBusyWork'
+  | 'casualFineGood'
+  | 'casualWeekendPlan'
+  | 'casualWrapUp'
   | 'unclearPrompt1'
   | 'unclearPrompt2'
   | 'unclearPrompt3'
@@ -89,26 +114,25 @@ type ReplyKey =
   | 'offlineFallback';
 
 const GENERAL_CONVERSATION_KEYS: ReplyKey[] = [
-  'areYouOkay',
+  'casualDayCheck',
+  'casualFoodCheck',
+  'casualTeaCoffee',
+  'casualWeekendPlan',
+  'casualWrapUp',
   'whereNow',
-  'someoneWithYou',
-  'whyWorried',
-  'comeThere',
-  'stayOnCall',
   'nearestLandmark',
-  'wellLitRoute',
-  'crowdNearby',
-  'keepDistance',
-  'stayCalm',
+  'stayOnCall',
   'travelCheck',
   'arrivalSoon',
   'almostThere',
   'keepPhoneReady',
-  'safeSpotInside',
   'homeReassurance',
+  'wellLitRoute',
+  'crowdNearby',
   'sharePinHint',
   'driverCheck',
   'shareVehicleNumber',
+  'safeSpotInside',
   'checkInAgain',
   'generalFollowUp',
 ];
@@ -152,6 +176,15 @@ const SCRIPTED_DIALOGUE: Record<
       generalFollowUp: () =>
         'I am right here with you. Tell me what you see ahead so I know your route.',
       checkInAgain: () => 'Are you at a brighter stretch now? Keep updating me every few steps.',
+      casualNothingMuch: () => 'Oh, nice! Did you have breakfast or lunch yet?',
+      casualFoodCheck: () => 'Haha, same here! What did you have today?',
+      casualFoodDetails: () => 'That sounds really good! Are you heading back home soon or still out?',
+      casualTeaCoffee: () => 'Nice, a warm tea or coffee sounds great right now. How was your day so far?',
+      casualDayCheck: () => 'How has your day been going? Pretty busy or relaxed?',
+      casualBusyWork: () => 'Sounds like a full day! Just take it easy on your way back.',
+      casualFineGood: () => 'Glad to hear that! By the way, have you eaten anything yet?',
+      casualWeekendPlan: () => 'Any fun plans for this evening, or just resting at home?',
+      casualWrapUp: () => 'Awesome, keep me posted once you get back and settle in!',
       unclearPrompt1: () => 'I caught that faintly. Are you near a main road or still inside a lane?',
       unclearPrompt2: () => 'The network broke up a bit. Just tell me if someone is nearby.',
       unclearPrompt3: () => 'No rush, speak whenever you are comfortable. I am right here on the call.',
@@ -193,6 +226,15 @@ const SCRIPTED_DIALOGUE: Record<
       generalFollowUp: () =>
         'నేను నీతో ఫోన్‌లోనే ఉన్నాను. ముందు ఏముందో చెప్పు, నేను వింటున్నాను.',
       checkInAgain: () => 'ఇప్పుడు వెలుతురు ఉన్న రోడ్డు దగ్గరకు వచ్చావా? ప్రతి మలుపు దగ్గర చెప్పు.',
+      casualNothingMuch: () => 'అవునా, సరే! ఇంతకీ టిఫిన్ లేదా భోజనం చేశావా?',
+      casualFoodCheck: () => 'బాగుంది! ఇవాళ ఏం తిన్నావు?',
+      casualFoodDetails: () => 'సూపర్! ఇంతకీ ఇంటికి బయలుదేరావా లేక ఇంకా బయటే ఉన్నావా?',
+      casualTeaCoffee: () => 'అబ్బా, టీ లేదా కాఫీ తాగితే బాగుంటుంది కదా. ఇవాళ రోజు ఎలా గడిచింది?',
+      casualDayCheck: () => 'ఇవాళ రోజు ఎలా ఉంది? పని ఎక్కువగా ఉందా లేక ఫ్రీగానే ఉన్నావా?',
+      casualBusyWork: () => 'అవునా, చాలా బిజీగా ఉన్నావన్నమాట. తిరిగి వెళ్లేటప్పుడు జాగ్రత్తగా వెళ్ళు.',
+      casualFineGood: () => 'సంతోషం! ఇంతకీ భోజనం అయిందా లేదా?',
+      casualWeekendPlan: () => 'ఈ సాయంత్రం ఏమైనా ప్లాన్స్ ఉన్నాయా, లేక ఇంటికి వెళ్లి రెస్ట్ తీసుకుంటావా?',
+      casualWrapUp: () => 'సరే మరి, ఇంటికి వెళ్లిన తర్వాత మెసేజ్ చెయ్యి!',
       unclearPrompt1: () => 'నీ మాట కొంచెం తక్కువగా వినిపించింది. నువ్వు మెయిన్ రోడ్ దగ్గర ఉన్నావా?',
       unclearPrompt2: () => 'సిగ్నల్ కొంచెం బ్రేక్ అయింది. దగ్గరలో ఎవరైనా ఉన్నారా చెప్పు.',
       unclearPrompt3: () => 'తొందర ఏమీ లేదు, వీలైనప్పుడు మాట్లాడు. నేను కాల్‌లోనే ఉన్నాను.',
@@ -230,6 +272,15 @@ const SCRIPTED_DIALOGUE: Record<
       unsafeGuidance: () => 'लाइन पर बनी रहो। अभी किसी रोशनी वाली दुकान या मुख्य सड़क की ओर चलो।',
       generalFollowUp: () => 'मैं तुम्हारे साथ कॉल पर हूँ। आराम से चलते हुए बताओ आगे क्या दिख रहा है।',
       checkInAgain: () => 'क्या अब तुम रोशनी वाली सड़क पर आ गई हो? हर मोड़ पर बताती रहना।',
+      casualNothingMuch: () => 'अच्छा, बढ़िया! वैसे तुमने नाश्ता या खाना खाया क्या?',
+      casualFoodCheck: () => 'अरे वाह! आज खाने में क्या खाया?',
+      casualFoodDetails: () => 'बढ़िया लग रहा है! अब घर निकल रही हो या अभी बाहर ही हो?',
+      casualTeaCoffee: () => 'सही है, एक कप चाय या कॉफ़ी तो बनती है। आज का दिन कैसा रहा?',
+      casualDayCheck: () => 'आज का दिन कैसा जा रहा है? काम ज़्यादा था या आराम से था?',
+      casualBusyWork: () => 'काफ़ी व्यस्त दिन रहा लगता है! वापस जाते समय आराम से चलना।',
+      casualFineGood: () => 'सुनकर अच्छा लगा! वैसे खाना-पीना हो गया क्या?',
+      casualWeekendPlan: () => 'आज शाम का क्या प्लान है, या बस घर जाकर आराम करना है?',
+      casualWrapUp: () => 'ठीक है, घर पहुँचकर आराम से बताना!',
       unclearPrompt1: () => 'आवाज़ थोड़ी धीमी आई। क्या तुम मुख्य सड़क के पास हो?',
       unclearPrompt2: () => 'नेटवर्क थोड़ा कट रहा है। बस इतना बताओ कि आसपास कोई है क्या?',
       unclearPrompt3: () => 'कोई जल्दी नहीं है, आराम से बोलो। मैं यहीं कॉल पर तुम्हारे साथ हूँ।',
@@ -267,6 +318,15 @@ const SCRIPTED_DIALOGUE: Record<
       unsafeGuidance: () => 'माझ्यासोबत लाईनवर राहा. उजेड असलेल्या दुकानाकडे किंवा मुख्य रस्त्याकडे चालत राहा.',
       generalFollowUp: () => 'मी तुझ्यासोबत कॉलवर आहे. सावकाश चालत राहा आणि पुढे काय दिसते ते सांग.',
       checkInAgain: () => 'आता उजेड असलेल्या रस्त्यावर पोहोचलीस का? पुढे काय दिसते ते सांग.',
+      casualNothingMuch: () => 'छान! बरं, नाश्ता किंवा जेवण झालं का तुझं?',
+      casualFoodCheck: () => 'मस्त! आज काय खाल्लंस?',
+      casualFoodDetails: () => 'छानच! आता घरी निघाली आहेस की अजून बाहेरच आहेस?',
+      casualTeaCoffee: () => 'बरोबर, चहा किंवा कॉफी तर हवीच! आजचा दिवस कसा गेला?',
+      casualDayCheck: () => 'आजचा दिवस कसा चाललाय? काम जास्त होतं की निवांत आहेस?',
+      casualBusyWork: () => 'खूपच धावपळीचा दिवस दिसतोय! परत जाताना सावकाश जा.',
+      casualFineGood: () => 'ऐकून बरं वाटलं! जेवण वगैरे झालं का?',
+      casualWeekendPlan: () => 'संध्याकाळचा काही खास प्लॅन आहे का, की घरी जाऊन आराम करणार?',
+      casualWrapUp: () => 'बरं, घरी पोहोचल्यावर नक्की कळव!',
       unclearPrompt1: () => 'तुझा आवाज थोडा अस्पष्ट आला. तू मुख्य रस्त्याजवळ आहेस का?',
       unclearPrompt2: () => 'नेटवर्क थोडं तुटत आहे. फक्त आसपास कोणी आहे का ते सांग.',
       unclearPrompt3: () => 'घाई करू नकोस, सोयीप्रमाणे बोल. मी इथेच कॉलवर आहे.',
@@ -442,22 +502,32 @@ export function generateNextCallerResponse(
 
   let candidates: ReplyKey[];
 
-  if (/who|name|kaun|kon|evaru|ఎవరు|कौन/.test(text)) {
-    candidates = ['identityReply', 'whereNow', 'areYouOkay', 'nearestLandmark'];
-  } else if (/home|house|reach|arrived|ఇంటి|घर|घरी/.test(text)) {
-    candidates = ['homeReassurance', 'almostThere', 'stayOnCall', 'arrivalSoon'];
-  } else if (/scared|follow|help|unsafe|danger|worried|tense|భయం|సహాయం|डर|मदद|भीती/.test(text)) {
+  if (/\bwho\b|\bname\b|kaun|kon|evaru|ఎవరు|कौन/.test(text)) {
+    candidates = ['identityReply', 'casualDayCheck', 'whereNow', 'nearestLandmark'];
+  } else if (/\bscared\b|\bfollow|\bhelp\b|\bunsafe\b|\bdanger\b|\bworried\b|\btense\b|భయం|సహాయం|डर|मदद|भीती/.test(text)) {
     candidates = ['unsafeGuidance', 'whyWorried', 'stayCalm', 'someoneWithYou', 'wellLitRoute', 'comeThere', 'safeSpotInside'];
-  } else if (/alone|someone|person|man|stranger|ఒంటరి|अकेली|एकटी/.test(text)) {
+  } else if (/\balone\b|\bsomeone\b|\bperson\b|\bstranger\b|ఒంటరి|अकेली|एकटी/.test(text)) {
     candidates = ['someoneWithYou', 'crowdNearby', 'keepDistance', 'comeThere', 'unsafeGuidance', 'stayOnCall'];
-  } else if (/cab|auto|bus|metro|rickshaw|train|ఆటో|క్యాబ్|బస్సు|ऑटो|रिक्षा/.test(text)) {
+  } else if (/\bcab\b|\bauto\b|\bbus\b|\bmetro\b|\brickshaw\b|\btrain\b|ఆటో|క్యాబ్|బస్సు|ऑटो|रिक्षा/.test(text)) {
     candidates = ['transitSafety', 'driverCheck', 'shareVehicleNumber', 'whereNow', 'stayOnCall', 'arrivalSoon'];
-  } else if (/travel|outside|walking|way|going|yes|yeah|okay|ప్రయాణం|బయట|అవును|हाँ|हो/.test(text)) {
-    candidates = ['travelCheck', 'whereNow', 'nearestLandmark', 'wellLitRoute', 'areYouOkay', 'someoneWithYou', 'comeThere', 'stayOnCall'];
-  } else if (/near|gate|minute|coming|దగ్గర|వస్తున్నా|గేట్|पास|जवळ/.test(text)) {
+  } else if (/nothing much|\bchill\b|\brelax|\bbored\b|\bfree\b|ఏమీ లేదు|ఖాళీ|कुछ नहीं|खास नहीं|काही नाही/.test(text)) {
+    candidates = ['casualNothingMuch', 'casualFoodCheck', 'casualTeaCoffee', 'casualDayCheck', 'casualWeekendPlan'];
+  } else if (/\bbreakfast\b|\blunch\b|\bdinner\b|\beat\b|\bate\b|\beaten\b|\bfood\b|\bdosa\b|\bidli\b|\brice\b|\broti\b|\bbiryani\b|\bmeal\b|టిఫిన్|భోజనం|తిన్నా|नाश्ता|खाना|खाया|जेवण|खाल्लं/.test(text)) {
+    candidates = ['casualFoodDetails', 'casualFoodCheck', 'casualTeaCoffee', 'casualWeekendPlan', 'casualWrapUp'];
+  } else if (/\btea\b|\bcoffee\b|\bchai\b|\bsnack\b|టీ|కాఫీ|चाय|कॉफी|चहा/.test(text)) {
+    candidates = ['casualTeaCoffee', 'casualFoodDetails', 'casualDayCheck', 'casualWeekendPlan'];
+  } else if (/\bwork\b|\boffice\b|\bcollege\b|\bclass\b|\bmeeting\b|\bbusy\b|\bstudy\b|ఆఫీస్|కాలేజీ|पढ़ाई|ऑफिस|काम/.test(text)) {
+    candidates = ['casualBusyWork', 'casualFoodCheck', 'casualTeaCoffee', 'casualWeekendPlan', 'casualWrapUp'];
+  } else if (/\bhome\b|\bhouse\b|\breach|\barrived\b|ఇంటి|घर|घरी/.test(text)) {
+    candidates = ['homeReassurance', 'casualWrapUp', 'almostThere', 'stayOnCall', 'arrivalSoon'];
+  } else if (/\btravel|\boutside\b|\bwalking\b|\bgoing\b|ప్రయాణం|బయట/.test(text)) {
+    candidates = ['travelCheck', 'whereNow', 'nearestLandmark', 'wellLitRoute', 'stayOnCall', 'arrivalSoon'];
+  } else if (/\bnear\b|\bgate\b|\bminute\b|\bcoming\b|దగ్గర|వస్తున్నా|గేట్|पास|जवळ/.test(text)) {
     candidates = ['arrivalSoon', 'almostThere', 'stayOnCall', 'homeReassurance'];
+  } else if (/\bfine\b|\bgood\b|\bgreat\b|\bokay\b|\bok\b|\byes\b|\byeah\b|\bdid\b|బాగున్నా|అవును|సరే|ठीक|बढ़िया|हाँ|मस्त|छान|हो/.test(text)) {
+    candidates = ['casualFineGood', 'casualFoodCheck', 'casualFoodDetails', 'casualDayCheck', 'casualWeekendPlan', 'casualWrapUp', 'homeReassurance'];
   } else {
-    candidates = ['areYouOkay', 'whereNow', 'nearestLandmark', 'someoneWithYou', 'whyWorried', 'comeThere', 'stayOnCall', 'checkInAgain'];
+    candidates = ['casualDayCheck', 'casualFoodCheck', 'casualTeaCoffee', 'casualWeekendPlan', 'casualWrapUp', 'whereNow', 'stayOnCall', 'checkInAgain'];
   }
 
   const chosenKey = pickUnusedKey(candidates, ctx.usedReplyKeys, ctx.usedLines ?? [], pack, ctx.callerName);
@@ -483,6 +553,78 @@ export function generateNextCallerResponse(
   };
 }
 
+export async function requestOnlineFakeCallReply(
+  ctx: FakeCallSessionContext,
+  userUtterance: string | null,
+  voiceGender: FakeCallVoiceGender = 'female',
+  externalSignal?: AbortSignal,
+): Promise<{ line: string | null; nextContext: FakeCallSessionContext; mode: 'online' | 'offline' }> {
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  if (!isOnline || !userUtterance || !userUtterance.trim()) {
+    return { ...generateNextCallerResponse(ctx, userUtterance), mode: 'offline' };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3500);
+  const onAbort = (): void => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const apiBase =
+      (typeof import.meta !== 'undefined' &&
+        (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL?.replace(/\/$/, '')) ||
+      '';
+    const response = await fetch(`${apiBase}/api/fakecall/reply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        language: ctx.language,
+        callerName: ctx.callerName,
+        voiceGender,
+        userUtterance: userUtterance.trim(),
+        history: (ctx.history ?? []).slice(-6).map((t) => ({
+          speaker: t.speaker,
+          text: t.text,
+        })),
+      }),
+      signal: controller.signal,
+    });
+    const ct = response.headers?.get('content-type') ?? '';
+    if (response.ok && ct.includes('application/json')) {
+      const payload = (await response.json()) as { reply?: string; fallback?: boolean };
+      const reply = payload.reply?.trim();
+      if (reply && !(ctx.usedLines ?? []).includes(reply)) {
+        const now = Date.now();
+        const nextHistory: FakeCallTurn[] = [
+          ...(ctx.history ?? []),
+          { id: `u_${now}_${ctx.turnIndex}`, speaker: 'user', text: userUtterance.trim(), timestamp: now },
+          { id: `c_${now}_${ctx.turnIndex}`, speaker: 'caller', text: reply, timestamp: now },
+        ];
+        return {
+          line: reply,
+          mode: 'online',
+          nextContext: {
+            ...ctx,
+            turnIndex: ctx.turnIndex + 1,
+            silenceRetries: 0,
+            unclearRetries: 0,
+            lastCallerLine: reply,
+            usedLines: [...(ctx.usedLines ?? []), reply],
+            history: nextHistory,
+          },
+        };
+      }
+    }
+  } catch {
+    // Fall back gracefully to offline conversational engine
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+
+  return { ...generateNextCallerResponse(ctx, userUtterance), mode: 'offline' };
+}
+
 export async function speakFakeCallLine(
   text: string,
   language: FakeCallLanguage,
@@ -500,6 +642,8 @@ export async function speakFakeCallLine(
         text,
         lang: language,
         rate: voiceProfile?.rate ?? 0.98,
+        pitch: voiceProfile?.pitch ?? 1.08,
+        voiceGender: voiceProfile?.gender ?? 'female',
         queueMode: 'flush',
       });
       if (!res.queued) {
@@ -515,7 +659,7 @@ export async function speakFakeCallLine(
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang =
+      const bcp47 =
         language === 'te'
           ? 'te-IN'
           : language === 'hi'
@@ -523,8 +667,21 @@ export async function speakFakeCallLine(
             : language === 'mr'
               ? 'mr-IN'
               : 'en-IN';
+      utter.lang = bcp47;
       utter.rate = voiceProfile?.rate ?? 0.98;
       utter.pitch = voiceProfile?.pitch ?? 1.08;
+      if (typeof window.speechSynthesis.getVoices === 'function') {
+        const voices = window.speechSynthesis.getVoices() ?? [];
+        const langVoices = voices.filter((v) => v.lang?.toLowerCase().startsWith(language));
+        const targetFemale = (voiceProfile?.gender ?? 'female') === 'female';
+        const matched = langVoices.find((v) => {
+          const n = v.name.toLowerCase();
+          return targetFemale ? /female|woman|heera|lekha|kalpana|samantha|aria/.test(n) : /male|man|ravi|hemant|prabhat|daniel|david/.test(n);
+        });
+        if (matched) {
+          utter.voice = matched;
+        }
+      }
       utter.onstart = () => {
         if (!sosAudioSuppressor.isSuppressed()) {
           callbacks?.onStart?.();

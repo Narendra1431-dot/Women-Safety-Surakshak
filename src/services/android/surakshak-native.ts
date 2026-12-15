@@ -98,6 +98,8 @@ export interface SurakshakNativePluginInterface {
     text: string;
     lang: string;
     rate?: number;
+    pitch?: number;
+    voiceGender?: 'female' | 'male';
     volume?: number;
     queueMode?: 'flush' | 'add';
     utteranceId?: string;

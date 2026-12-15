@@ -883,6 +883,88 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     }
   });
 
+  const fakeCallReplySchema = z.object({
+    language: z.enum(['en', 'te', 'hi', 'mr']),
+    callerName: z.string().trim().min(1).max(60),
+    voiceGender: z.enum(['female', 'male']).optional(),
+    userUtterance: z.string().trim().min(1).max(400),
+    history: z
+      .array(
+        z.object({
+          speaker: z.enum(['caller', 'user', 'system']),
+          text: z.string().max(400),
+        }),
+      )
+      .max(12)
+      .optional(),
+  });
+
+  router.post('/fakecall/reply', async (req: Request, res: Response) => {
+    const parsed = fakeCallReplySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid fake call request', fallback: true });
+      return;
+    }
+
+    const aiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+    if (!aiKey) {
+      res.status(503).json({ error: 'AI provider not configured', fallback: true });
+      return;
+    }
+
+    const { language, callerName, voiceGender = 'female', userUtterance, history = [] } = parsed.data;
+    const langName =
+      language === 'te' ? 'Telugu' : language === 'hi' ? 'Hindi' : language === 'mr' ? 'Marathi' : 'English';
+    const historyBlock = history
+      .map((h) => `${h.speaker === 'caller' ? callerName : 'User'}: ${h.text}`)
+      .join('\n');
+    const prompt = [
+      `You are ${callerName}, a ${voiceGender} family member or close friend on a casual, natural phone call.`,
+      `Reply strictly in ${langName} in 1-2 short natural sentences (under 25 words).`,
+      'Keep the tone warm and everyday (e.g., asking about meals, day, work, commute, plans) unless the user sounds worried or mentions danger, in which case gently offer calm guidance.',
+      'Never repeat previous questions from the conversation history.',
+      historyBlock ? `Conversation so far:\n${historyBlock}` : '',
+      `User just said: ${userUtterance}`,
+      `${callerName}:`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    try {
+      const geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(aiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: 80, temperature: 0.7 },
+          }),
+          signal: controller.signal,
+        },
+      );
+      if (!geminiRes.ok) {
+        res.status(503).json({ error: 'AI upstream unavailable', fallback: true });
+        return;
+      }
+      const data = (await geminiRes.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!reply) {
+        res.status(503).json({ error: 'Empty AI response', fallback: true });
+        return;
+      }
+      res.json({ reply, mode: 'online' });
+    } catch {
+      res.status(503).json({ error: 'AI timeout or network error', fallback: true });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
   return router;
 }
 

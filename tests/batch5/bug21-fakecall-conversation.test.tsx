@@ -4,7 +4,9 @@ import { IncomingCallOverlay } from '@/components/features/emergency/FakeCallOve
 import {
   createFakeCallContext,
   generateNextCallerResponse,
+  requestOnlineFakeCallReply,
 } from '@/services/emergency/fakecall.conversation';
+import { changeLanguage } from '@/i18n';
 import { sirenService } from '@/services/siren.service';
 
 describe('BUG 21 — Fake Call Non-Repetitive Contextual Conversation', () => {
@@ -144,5 +146,76 @@ describe('BUG 21 — Fake Call Non-Repetitive Contextual Conversation', () => {
     expect(ctx2.sessionId).not.toBe(ctx1.sessionId);
     expect(ctx2.history.length).toBe(0);
     expect(ctx2.greetingPlayed).toBe(false);
+  });
+
+  it('follows casual human conversation topics without looping safety questions', () => {
+    let ctx = createFakeCallContext('Ananya', 'en');
+    const r0 = generateNextCallerResponse(ctx, null);
+    ctx = r0.nextContext;
+
+    const r1 = generateNextCallerResponse(ctx, 'Nothing much');
+    expect(r1.line).toMatch(/breakfast|lunch/i);
+    expect(r1.line).not.toMatch(/why do you sound worried/i);
+    ctx = r1.nextContext;
+
+    const r2 = generateNextCallerResponse(ctx, 'Yes, I did');
+    expect(r2.line).toBeTruthy();
+    expect(r2.line).not.toBe(r1.line);
+    expect(r2.line).not.toMatch(/why do you sound worried/i);
+    ctx = r2.nextContext;
+
+    const r3 = generateNextCallerResponse(ctx, 'Had dosa and tea');
+    expect(r3.line).toBeTruthy();
+    expect(r3.line).not.toBe(r2.line);
+  });
+
+  it('inherits global i18n language and supports Female/Male voice switching', async () => {
+    await changeLanguage('te');
+    render(
+      <IncomingCallOverlay
+        visible
+        callerName="Maa"
+        onAnswer={vi.fn()}
+        onDecline={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/అనుకరణ సురక్షిత కాల్/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('సమాధానం'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fakecall-gender-btn')).toBeInTheDocument();
+    });
+
+    const genderBtn = screen.getByTestId('fakecall-gender-btn');
+    expect(genderBtn.textContent).toContain('మహిళ');
+    fireEvent.click(genderBtn);
+    expect(genderBtn.textContent).toContain('పురుషుడు');
+
+    await changeLanguage('en');
+  });
+
+  it('uses /api/fakecall/reply when online and falls back seamlessly offline or on 503', async () => {
+    let ctx = createFakeCallContext('Priya', 'en');
+    ctx = generateNextCallerResponse(ctx, null).nextContext;
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ reply: 'Nice! What did you have for breakfast?', mode: 'online' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onlineRes = await requestOnlineFakeCallReply(ctx, 'Nothing much', 'female');
+    expect(onlineRes.mode).toBe('online');
+    expect(onlineRes.line).toBe('Nice! What did you have for breakfast?');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'unavailable', fallback: true }), { status: 503 }),
+    );
+    const offlineFallbackRes = await requestOnlineFakeCallReply(onlineRes.nextContext, 'Had idli', 'male');
+    expect(offlineFallbackRes.mode).toBe('offline');
+    expect(offlineFallbackRes.line).toBeTruthy();
   });
 });
