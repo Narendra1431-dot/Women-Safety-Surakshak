@@ -173,8 +173,17 @@ export interface SurakshakNativePluginInterface {
     locationPermissionGranted?: boolean;
     locationServicesEnabled?: boolean;
   }>;
+  getBatteryStatus(): Promise<{
+    supported: boolean;
+    levelPercent: number | null;
+    isCharging: boolean;
+    isPowerSaveMode: boolean;
+  }>;
   requestBluetoothPermission(): Promise<{ granted: boolean }>;
-  startBleRadarScan(): Promise<{ started: boolean; status: string; error?: string }>;
+  startBleRadarScan(options?: {
+    scanMode?: 'low_latency' | 'balanced' | 'low_power';
+    scanWindowMs?: number;
+  }): Promise<{ started: boolean; status: string; error?: string }>;
   stopBleRadarScan(): Promise<{ stopped: boolean }>;
   startBleAdvertising(options?: { participantId?: string }): Promise<{
     advertising: boolean;
@@ -245,6 +254,15 @@ export interface SurakshakNativePluginInterface {
       durationMs?: number;
       code?: number;
       extra?: number;
+    }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onBatteryStateChanged',
+    listenerFunc: (data: {
+      supported: boolean;
+      levelPercent: number | null;
+      isCharging: boolean;
+      isPowerSaveMode: boolean;
     }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(

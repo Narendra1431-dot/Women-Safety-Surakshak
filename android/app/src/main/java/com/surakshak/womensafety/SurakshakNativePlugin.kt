@@ -45,6 +45,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import java.io.File
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -140,6 +141,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
     private var bleGattChar: BluetoothGattCharacteristic? = null
     private val subscribedBleClients = java.util.concurrent.ConcurrentHashMap<String, BluetoothDevice>()
     private var bluetoothStateReceiver: BroadcastReceiver? = null
+    private var batteryStateReceiver: BroadcastReceiver? = null
+    private var lastBatteryLevel: Int? = null
+    private var lastBatteryCharging: Boolean? = null
+    private var lastPowerSaveMode: Boolean? = null
     private val discoveredBleDevices = mutableMapOf<String, BluetoothDevice>()
     private val discoveredBleTimestamps = mutableMapOf<String, Long>()
     private val receivedBleAlertHashes = mutableSetOf<Int>()
@@ -187,6 +192,66 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             context.registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
             bluetoothStateReceiver = btReceiver
         } catch (_: Exception) {}
+
+        val batReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val (level, charging, powerSave) = readBatteryState(intent)
+                if (level == lastBatteryLevel && charging == lastBatteryCharging && powerSave == lastPowerSaveMode) {
+                    return
+                }
+                lastBatteryLevel = level
+                lastBatteryCharging = charging
+                lastPowerSaveMode = powerSave
+                notifyListeners(
+                    "onBatteryStateChanged",
+                    JSObject()
+                        .put("levelPercent", level ?: org.json.JSONObject.NULL)
+                        .put("isCharging", charging)
+                        .put("isPowerSaveMode", powerSave)
+                        .put("supported", true)
+                )
+            }
+        }
+        try {
+            val batFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            context.registerReceiver(batReceiver, batFilter)
+            batteryStateReceiver = batReceiver
+        } catch (_: Exception) {}
+    }
+
+    private fun readBatteryState(batteryIntent: Intent? = null): Triple<Int?, Boolean, Boolean> {
+        val intent = batteryIntent ?: try {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Exception) { null }
+        val rawLevel = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val rawScale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val levelPercent = if (rawLevel >= 0 && rawScale > 0) {
+            ((rawLevel * 100f) / rawScale).toInt().coerceIn(0, 100)
+        } else {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val prop = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            if (prop in 0..100) prop else null
+        }
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isPowerSaveMode = pm?.isPowerSaveMode ?: false
+        return Triple(levelPercent, isCharging, isPowerSaveMode)
+    }
+
+    @PluginMethod
+    fun getBatteryStatus(call: PluginCall) {
+        val (level, charging, powerSave) = readBatteryState(null)
+        call.resolve(
+            JSObject()
+                .put("supported", true)
+                .put("levelPercent", level ?: org.json.JSONObject.NULL)
+                .put("isCharging", charging)
+                .put("isPowerSaveMode", powerSave)
+        )
     }
 
     override fun handleOnDestroy() {
@@ -195,6 +260,10 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         stopBleAdvertisingInternal()
         motionDetector?.stop()
         releaseAudioInternal()
+        batteryStateReceiver?.let {
+            try { context.unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        batteryStateReceiver = null
         bluetoothStateReceiver?.let {
             try { context.unregisterReceiver(it) } catch (_: Exception) {}
         }
@@ -1741,7 +1810,14 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         bleScanner = scanner
 
         val serviceUuid = ParcelUuid(UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53"))
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val scanModeParam = call.getString("scanMode") ?: "low_latency"
+        val androidScanMode = when (scanModeParam) {
+            "low_power" -> ScanSettings.SCAN_MODE_LOW_POWER
+            "balanced" -> ScanSettings.SCAN_MODE_BALANCED
+            else -> ScanSettings.SCAN_MODE_LOW_LATENCY
+        }
+        val scanWindowMs = (call.getInt("scanWindowMs") ?: 25000).toLong().coerceIn(8000L, 30000L)
+        val settings = ScanSettings.Builder().setScanMode(androidScanMode).build()
         val lastEmittedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         fun anonymizeAddress(addr: String): String {
@@ -1823,7 +1899,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 }
             }
             bleScanTimeoutRunnable = timeoutRun
-            mainHandler.postDelayed(timeoutRun, 25_000L)
+            mainHandler.postDelayed(timeoutRun, scanWindowMs)
             call.resolve(JSObject().put("started", true).put("status", "active"))
         } catch (e: SecurityException) {
             call.resolve(JSObject().put("started", false).put("status", "permission_denied").put("error", e.message))

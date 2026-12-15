@@ -13,6 +13,14 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+def versionFile = file('../../../Surakshak-Android/version.json')
+def versionData = versionFile.exists() ? new groovy.json.JsonSlurper().parseText(versionFile.text) : [:]
+def versionMajor = versionData.major ?: 1
+def versionMinor = versionData.minor ?: 0
+def versionPatch = versionData.patch ?: 0
+def versionCode = versionData.versionCode ?: 1
+def versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
+
 android {
     namespace = "com.surakshak.womensafety"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -20,8 +28,8 @@ android {
         applicationId "com.surakshak.womensafety"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode versionCode
+        versionName versionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

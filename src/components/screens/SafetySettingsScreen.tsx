@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowLeft,
+  BatteryCharging,
   Bell,
   Calculator,
   ChevronDown,
@@ -29,6 +30,7 @@ import { STORAGE_KEYS } from '@/constants/storage';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { voiceNotificationService } from '@/services/notifications/voice-notification.service';
 import { useAuthStore } from '@/stores/auth.store';
+import { useBatteryStore } from '@/stores/battery.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -64,6 +66,9 @@ export function SafetySettingsScreen({
   onOpenDisguise,
 }: SafetySettingsScreenProps): React.JSX.Element {
   const { t, i18n } = useTranslation();
+  const batteryLevel = useBatteryStore((s) => s.levelPercent);
+  const batteryCharging = useBatteryStore((s) => s.isCharging);
+  const batteryProfile = useBatteryStore((s) => s.profile);
   const profile = useAuthStore((s) => s.womenSafetyUser);
   const contacts = useUserStore((s) => s.emergencyContacts).filter((c) => !c.isPredefined);
   const setPrimaryContact = useUserStore((s) => s.setPrimaryContact);
@@ -218,6 +223,30 @@ export function SafetySettingsScreen({
             </p>
           </div>
         </div>
+      </div>
+
+      <div
+        data-testid="adaptive-battery-card"
+        className="flex items-center justify-between gap-3 rounded-2xl border border-shakti-purple/20 bg-white px-4 py-3 dark:border-dark-border dark:bg-charcoal"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-shakti-purple/10 text-shakti-purple">
+            <BatteryCharging className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-ink dark:text-off-white">
+              {t('ui.batteryTitle', 'Adaptive Battery Profile')}
+              {batteryLevel !== null ? ` • ${batteryLevel}%` : ''}
+              {batteryCharging ? ` (${t('ui.batteryCharging', 'Charging')})` : ''}
+            </p>
+            <p className="text-[11px] text-stone dark:text-dark-text-secondary">
+              {t('ui.batterySosProtected', 'SOS & emergency features always stay active')}
+            </p>
+          </div>
+        </div>
+        <span className="shrink-0 rounded-lg bg-shakti-purple/15 px-2.5 py-1 text-[10px] font-bold text-shakti-purple dark:text-purple-300">
+          {t(`ui.batteryProfile_${batteryProfile}`, batteryProfile)}
+        </span>
       </div>
 
       {/* Quick Links to Diagnostics & Cloud Sync */}

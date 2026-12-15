@@ -49,6 +49,7 @@ import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
 import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAutomationStore } from '@/stores/automation.store';
+import { useBatteryStore } from '@/stores/battery.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
 import { useSafetyStore } from '@/stores/safety.store';
@@ -589,6 +590,18 @@ export default function App(): React.JSX.Element {
       stopWatch();
     };
   }, [checkInActive, isLiveLocationActive, route, setCurrentLocation, setGpsStatus]);
+
+  // Bug 5: Smart Adaptive Battery Monitor & SOS Priority Override
+  useEffect(() => {
+    void useBatteryStore.getState().initializeBatteryMonitor();
+    return () => {
+      useBatteryStore.getState().disposeBatteryMonitor();
+    };
+  }, []);
+
+  useEffect(() => {
+    useBatteryStore.getState().setSosActive(isSosActive);
+  }, [isSosActive]);
 
   // Feature 1: Android hardware Back & swipe-back handler
   useEffect(() => {

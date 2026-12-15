@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { useAlertHistoryStore } from '@/stores/alert-history.store';
+import { useBatteryStore } from '@/stores/battery.store';
 import {
   DEFAULT_MESH_ALERT_MESSAGE,
   dispatchHybridEmergencyAlert,
@@ -289,11 +290,16 @@ export const useRadarStore = create<RadarState>((set, get) => ({
             participants: state.participants.filter((p) => p.lastSeenAt >= cutoff),
           }));
           if (get().scanState === 'scanning') {
+            const policy = useBatteryStore.getState().policy;
             window.setTimeout(() => {
               if (get().scanState === 'scanning') {
-                void SurakshakNative.startBleRadarScan().catch(() => undefined);
+                const p = useBatteryStore.getState().policy;
+                void SurakshakNative.startBleRadarScan({
+                  scanMode: p.bleScanMode,
+                  scanWindowMs: p.bleScanWindowMs,
+                }).catch(() => undefined);
               }
-            }, 800);
+            }, policy.bleScanRestartDelayMs);
           }
         });
       }
@@ -314,7 +320,11 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         });
         return;
       }
-      const scanRes = await SurakshakNative.startBleRadarScan();
+      const policy = useBatteryStore.getState().policy;
+      const scanRes = await SurakshakNative.startBleRadarScan({
+        scanMode: policy.bleScanMode,
+        scanWindowMs: policy.bleScanWindowMs,
+      });
       const advRes = await SurakshakNative.startBleAdvertising({ participantId: get().anonymousId }).catch(
         () => ({ advertising: false, status: 'error', error: 'advertise_failed' }),
       );
