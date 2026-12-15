@@ -929,5 +929,10 @@
     "retry": "Retry",
     "block": "Block",
     "report": "Report"
+  },
+  "safetyWorkflow": {
+    "setSecondary": "Set Secondary",
+    "helpful": "Helpful",
+    "markOutdated": "Outdated"
   }
 }

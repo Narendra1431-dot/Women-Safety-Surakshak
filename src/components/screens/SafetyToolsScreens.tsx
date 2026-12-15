@@ -1,4 +1,6 @@
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   Camera,
   CheckCircle2,
@@ -7,8 +9,10 @@ import {
   Edit3,
   Eye,
   FileWarning,
+  Globe,
   Lock,
   Mic,
+  MicOff,
   Pause,
   PhoneCall,
   Play,
@@ -24,15 +28,43 @@ import {
   Unlock,
   UserPlus,
   X,
+  FileText,
+  Video,
+  Headphones,
+  MessageSquare,
+  MapPin,
+  Flag,
+  Heart,
+  Upload,
+  Download,
+  Send,
+  Trash,
+  Copy,
+  ExternalLink,
+  Volume2,
+  VolumeX,
+  ChevronDown,
+  ChevronUp,
+  MoreHorizontal,
+  Bell,
+  BellOff,
+  UserCheck,
+  UserX,
+  Shield,
+  Clock,
+  Zap,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES } from '@/constants/config';
 import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
+import { publishConfirmedIncidentToCommunity } from '@/services/community/community-feed.service';
 import { UNSAFE_AREA_CATEGORIES, UNSAFE_CATEGORY_LABEL_KEY } from '@/constants/map';
 import { STORAGE_KEYS } from '@/constants/storage';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { getActiveCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
+import { attachmentService, type ProcessedAttachment } from '@/services/attachment/attachment.service';
+import { transcriptionService, type TranscriptionLanguage } from '@/services/transcription/transcription.service';
 import {
   recordingService,
   saveAudioBlob,
@@ -48,6 +80,11 @@ import type {
   IncidentReport,
   IncidentStatus,
   UnsafeAreaCategory,
+  IncidentAttachment,
+  IncidentSeverity,
+  SafetyStatus,
+  VoiceTranscription,
+  AttachmentType,
 } from '@/types/location.types';
 import type { UnifiedAlertEvent } from '@/types/alert-history.types';
 import { formatDuration, formatSecondsAsClock, formatTimestamp } from '@/utils/date.utils';
@@ -65,6 +102,7 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
   const addEmergencyContact = useUserStore((s) => s.addEmergencyContact);
   const updateEmergencyContact = useUserStore((s) => s.updateEmergencyContact);
   const setPrimaryContact = useUserStore((s) => s.setPrimaryContact);
+  const setSecondaryContact = useUserStore((s) => s.setSecondaryContact);
   const removeEmergencyContact = useUserStore((s) => s.removeEmergencyContact);
 
   const personalContacts = contacts.filter((c) => !c.isPredefined);
@@ -227,15 +265,26 @@ export function EmergencyContactsScreen({ onBack }: ScreenProps): React.JSX.Elem
                 </div>
                 <div className="flex items-center gap-1.5">
                   {!isPrimary && (
-                    <button
-                      type="button"
-                      onClick={() => setPrimaryContact(contact.id)}
-                      className="inline-flex items-center gap-1 rounded-xl bg-shakti-purple/10 px-2.5 py-1.5 text-[11px] font-semibold text-shakti-purple cursor-pointer"
-                      title="Set as Primary"
-                    >
-                      <Star className="h-3.5 w-3.5" />
-                      {t('ui.setPrimary')}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPrimaryContact(contact.id)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-shakti-purple/10 px-2.5 py-1.5 text-[11px] font-semibold text-shakti-purple cursor-pointer"
+                        title="Set as Primary"
+                      >
+                        <Star className="h-3.5 w-3.5" />
+                        {t('ui.setPrimary')}
+                      </button>
+                      {!contact.isSecondary && (
+                        <button
+                          type="button"
+                          onClick={() => setSecondaryContact(contact.id)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-stone/10 px-2.5 py-1.5 text-[11px] font-semibold text-ink dark:text-off-white cursor-pointer"
+                        >
+                          {t('safetyWorkflow.setSecondary', 'Set Secondary')}
+                        </button>
+                      )}
+                    </>
                   )}
                   <button
                     type="button"
@@ -1495,26 +1544,6 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
 
     setIsSubmitting(true);
     setUploadProgress(35);
-    let communityPostId: string | null = null;
-    if (shareWithCommunity) {
-      const safeTitle = sanitizeForCommunityFeed(title);
-      const safeDesc = sanitizeForCommunityFeed(description);
-      const post = createCommunityPost(
-        isAnonymous ? 'anonymous_member' : userId,
-        isAnonymous ? 'Anonymous Member' : userName,
-        {
-          type: 'incident',
-          content: `[${t(UNSAFE_CATEGORY_LABEL_KEY[category])}] ${safeTitle}: ${safeDesc}`.slice(
-            0,
-            APP_CONFIG.COMMUNITY_POST_MAX_LENGTH,
-          ),
-          isAnonymous,
-          city: userCity,
-          state: userCity,
-        },
-      );
-      communityPostId = post.id;
-    }
     const created = submitIncidentReport({
       reportedBy: userId,
       title: title.trim(),
@@ -1528,7 +1557,7 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
         : 'GPS unavailable',
       isAnonymous,
       shareWithCommunity,
-      communityPostId,
+      communityPostId: null,
       incidentAt,
       photos,
       uploadProgress: 50,
@@ -1536,6 +1565,48 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
     setUploadProgress(70);
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       await syncPendingIncidents(userId);
+      if (shareWithCommunity) {
+        const refreshed = useSafetyStore
+          .getState()
+          .incidentReports.find((r) => r.id === created.id);
+        const backendConfirmed = refreshed && refreshed.status !== 'queued_offline';
+        if (backendConfirmed) {
+          const safeTitle = sanitizeForCommunityFeed(title);
+          const safeDesc = sanitizeForCommunityFeed(description);
+          const formattedContent = `[${t(UNSAFE_CATEGORY_LABEL_KEY[category])}] ${safeTitle}: ${safeDesc}`.slice(
+            0,
+            APP_CONFIG.COMMUNITY_POST_MAX_LENGTH,
+          );
+          const remoteRes = await publishConfirmedIncidentToCommunity({
+            userId,
+            authorName: isAnonymous ? 'Anonymous Member' : userName,
+            incidentId: created.id,
+            category,
+            title: safeTitle,
+            content: formattedContent,
+            isAnonymous,
+            latitude: currentLocation?.latitude ?? null,
+            longitude: currentLocation?.longitude ?? null,
+            hasMediaAttachment: false, // Never auto-publish private photos/audio without explicit consent
+            city: userCity,
+            state: userCity,
+          });
+          const localPost = createCommunityPost(
+            isAnonymous ? 'anonymous_member' : userId,
+            isAnonymous ? 'Anonymous Member' : userName,
+            {
+              type: 'incident',
+              content: formattedContent,
+              isAnonymous,
+              city: userCity,
+              state: userCity,
+            },
+          );
+          updateIncidentReport(created.id, userId, {
+            communityPostId: remoteRes.post?.id ?? localPost.id,
+          });
+        }
+      }
     }
     setUploadProgress(100);
     setIsSubmitting(false);

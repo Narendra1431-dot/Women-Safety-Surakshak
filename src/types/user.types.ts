@@ -22,6 +22,7 @@ export interface EmergencyContact {
   relationship: string;
   isPredefined: boolean;
   isPrimary?: boolean;
+  isSecondary?: boolean;
   smsEnabled?: boolean;
   callEnabled?: boolean;
   verified?: boolean;

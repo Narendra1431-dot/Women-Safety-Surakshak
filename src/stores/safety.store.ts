@@ -19,9 +19,13 @@ import type {
   CheckInState,
   EscalationDeliveryStatus,
   EvidenceRecordingRecord,
+  IncidentAttachment,
+  IncidentSeverity,
+  SafetyStatus,
   SMSAlertRecord,
   SMSAlertType,
   SMSDeliveryStatus,
+  VoiceTranscription,
 } from '@/types/emergency.types';
 import type {
   IncidentReport,
@@ -137,7 +141,21 @@ interface SafetyStore {
     patch: Partial<
       Pick<
         IncidentReport,
-        'title' | 'description' | 'category' | 'incidentAt' | 'isAnonymous' | 'status' | 'uploadProgress' | 'syncError'
+        | 'title'
+        | 'description'
+        | 'category'
+        | 'incidentAt'
+        | 'isAnonymous'
+        | 'status'
+        | 'uploadProgress'
+        | 'syncError'
+        | 'severity'
+        | 'safetyStatus'
+        | 'emergencyContactName'
+        | 'emergencyContactPhone'
+        | 'quickReport'
+        | 'address'
+        | 'communityPostId'
       >
     >,
   ) => boolean;
@@ -149,6 +167,11 @@ interface SafetyStore {
     syncError?: string | null,
   ) => void;
   syncPendingIncidents: (userId: string) => Promise<{ synced: number; failed: number }>;
+  addIncidentAttachment: (reportId: string, userId: string, attachment: IncidentAttachment) => boolean;
+  removeIncidentAttachment: (reportId: string, userId: string, attachmentId: string) => boolean;
+  updateIncidentAttachment: (reportId: string, userId: string, attachmentId: string, patch: Partial<IncidentAttachment>) => boolean;
+  addVoiceTranscription: (reportId: string, userId: string, transcription: VoiceTranscription) => boolean;
+  updateVoiceTranscription: (reportId: string, userId: string, transcriptionId: string, patch: Partial<VoiceTranscription>) => boolean;
 
   setPreference: (
     key:
@@ -501,6 +524,10 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       createdAt: now,
       updatedAt: now,
       photos: report.photos ?? [],
+      attachments: report.attachments ?? [],
+      voiceTranscriptions: report.voiceTranscriptions ?? [],
+      severity: report.severity ?? 'medium',
+      safetyStatus: report.safetyStatus ?? 'unknown',
       uploadProgress: report.uploadProgress ?? (isOffline ? 0 : 100),
       syncError: null,
     };
@@ -588,6 +615,105 @@ export const useSafetyStore = create<SafetyStore>((set, get) => ({
       }
     }
     return { synced, failed };
+  },
+
+  addIncidentAttachment: (reportId, userId, attachment) => {
+    const target = get().incidentReports.find((r) => r.id === reportId);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            attachments: [...(r.attachments ?? []), attachment],
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  removeIncidentAttachment: (reportId, userId, attachmentId) => {
+    const target = get().incidentReports.find((r) => r.id === reportId);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            attachments: (r.attachments ?? []).filter((a) => a.id !== attachmentId),
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  updateIncidentAttachment: (reportId, userId, attachmentId, patch) => {
+    const target = get().incidentReports.find((r) => r.id === reportId);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            attachments: (r.attachments ?? []).map((a) =>
+              a.id === attachmentId ? { ...a, ...patch } : a,
+            ),
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  addVoiceTranscription: (reportId, userId, transcription) => {
+    const target = get().incidentReports.find((r) => r.id === reportId);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            voiceTranscriptions: [...(r.voiceTranscriptions ?? []), transcription],
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
+  },
+
+  updateVoiceTranscription: (reportId, userId, transcriptionId, patch) => {
+    const target = get().incidentReports.find((r) => r.id === reportId);
+    if (!target || target.reportedBy !== userId) {
+      return false;
+    }
+    const next = get().incidentReports.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            voiceTranscriptions: (r.voiceTranscriptions ?? []).map((t) =>
+              t.id === transcriptionId ? { ...t, ...patch, updatedAt: Date.now() } : t,
+            ),
+            updatedAt: Date.now(),
+          }
+        : r,
+    );
+    writeJson(STORAGE_KEYS.INCIDENT_REPORTS_CACHE, next);
+    set({ incidentReports: next });
+    return true;
   },
 
   setPreference: (key, value) => {

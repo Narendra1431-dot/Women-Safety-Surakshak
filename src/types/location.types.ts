@@ -139,6 +139,38 @@ export type IncidentStatus =
   | 'acknowledged'
   | 'closed';
 
+export type IncidentSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type SafetyStatus = 'safe' | 'in_danger' | 'need_help' | 'unknown';
+
+export type AttachmentType = 'photo' | 'video' | 'audio' | 'document' | 'voice_note';
+
+export interface IncidentAttachment {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  type: AttachmentType;
+  dataUrl?: string;
+  localPath?: string;
+  durationSeconds?: number;
+  uploadStatus: 'pending' | 'uploading' | 'uploaded' | 'failed' | 'local_only';
+  uploadProgress?: number;
+  downloadUrl?: string;
+  thumbnailUrl?: string;
+  createdAt: number;
+}
+
+export interface VoiceTranscription {
+  id: string;
+  attachmentId: string;
+  transcript: string;
+  language: 'en' | 'te' | 'hi' | 'mr' | 'auto';
+  confidence: number;
+  isEdited: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface IncidentEvidencePhoto {
   id: string;
   name: string;
@@ -158,6 +190,7 @@ export interface IncidentReport {
   longitude: number | null;
   accuracy?: number | null;
   locationLabel: string;
+  address?: string | null;
   isAnonymous: boolean;
   shareWithCommunity?: boolean;
   communityPostId?: string | null;
@@ -166,6 +199,13 @@ export interface IncidentReport {
   createdAt: number;
   updatedAt?: number;
   photos?: IncidentEvidencePhoto[];
+  attachments?: IncidentAttachment[];
+  voiceTranscriptions?: VoiceTranscription[];
+  severity?: IncidentSeverity;
+  safetyStatus?: SafetyStatus;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
   uploadProgress?: number;
   syncError?: string | null;
+  quickReport?: boolean;
 }

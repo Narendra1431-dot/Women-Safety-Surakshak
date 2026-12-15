@@ -169,8 +169,28 @@ export interface SurakshakNativePluginInterface {
     usableSpaceBytes: number;
     totalSpaceBytes: number;
   }>;
-  startSpeechRecognition(options: { lang: string }): Promise<{ started: boolean; error?: string }>;
+  startSpeechRecognition(options: {
+    lang?: string;
+    language?: string;
+    continuous?: boolean;
+    interimResults?: boolean;
+  }): Promise<{ started: boolean; error?: string }>;
   stopSpeechRecognition(): Promise<{ stopped: boolean }>;
+  startVoiceNoteRecording(options?: Record<string, unknown>): Promise<{
+    started: boolean;
+    recordingId?: string;
+    error?: string;
+  }>;
+  transcribeAudioFile(options: {
+    localPath?: string;
+    path?: string;
+    language?: string;
+  }): Promise<{
+    transcript?: string;
+    text?: string;
+    confidence?: number;
+    error?: string;
+  }>;
   startFakeCallRingtone(options?: { volume?: number }): Promise<{
     started: boolean;
     ringerMode?: 'normal' | 'vibrate' | 'silent';
@@ -256,6 +276,50 @@ export interface SurakshakNativePluginInterface {
   addListener(
     eventName: 'onSpeechResult',
     listenerFunc: (data: { text: string; isFinal: boolean }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onVoiceNoteTranscription',
+    listenerFunc: (data: {
+      recordingId: string;
+      transcript: string;
+      isFinal: boolean;
+      confidence: number;
+    }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onVoiceNoteProgress',
+    listenerFunc: (data: { recordingId: string; durationSeconds: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onVoiceNoteComplete',
+    listenerFunc: (data: {
+      recordingId: string;
+      localPath: string;
+      durationSeconds: number;
+      sizeBytes: number;
+      mimeType: string;
+    }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onVoiceNoteError',
+    listenerFunc: (data: { recordingId: string; error: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onSpeechRecognitionResult',
+    listenerFunc: (data: {
+      transcript: string;
+      isFinal: boolean;
+      confidence: number;
+      language: string;
+    }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onSpeechRecognitionError',
+    listenerFunc: (data: { error: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'onSpeechRecognitionStart' | 'onSpeechRecognitionEnd',
+    listenerFunc: (data: Record<string, unknown>) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onSpeechError',

@@ -57,6 +57,7 @@ import {
   type DestinationSearchResult,
   fetchRealNearbyHelpPlaces,
   fetchRouteSummary,
+  getCachedNearbyHelpPlaces,
   getLastNearbyHelpMeta,
   requestFreshLocation,
   type RouteSummary,
@@ -243,6 +244,18 @@ export function MapScreen({
         setNearbyAllPlaces([]);
         return;
       }
+      // Cache-first immediate rendering (<50ms) when cached nearby places exist
+      const cached = getCachedNearbyHelpPlaces(
+        currentLocation.latitude,
+        currentLocation.longitude,
+        nearbyRadiusMeters,
+      );
+      if (cached && !signal?.aborted) {
+        setNearbyAllPlaces(cached.places);
+        setNearbyIsCached(true);
+        setNearbyLastUpdatedAt(cached.retrievedAt);
+      }
+
       setNearbyLoading(true);
       setNearbyError(null);
       try {
@@ -251,6 +264,13 @@ export function MapScreen({
           currentLocation.longitude,
           signal,
           nearbyRadiusMeters,
+          (partialPlaces) => {
+            if (!signal?.aborted && partialPlaces.length > 0) {
+              setNearbyAllPlaces(partialPlaces);
+              setNearbyIsCached(false);
+              setNearbyLastUpdatedAt(Date.now());
+            }
+          },
         );
         if (!signal?.aborted) {
           const meta = getLastNearbyHelpMeta();

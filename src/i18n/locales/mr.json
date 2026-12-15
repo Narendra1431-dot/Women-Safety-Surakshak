@@ -929,5 +929,10 @@
     "retry": "पुन्हा प्रयत्न करा",
     "block": "ब्लॉक करा",
     "report": "रिपोर्ट करा"
+  },
+  "safetyWorkflow": {
+    "setSecondary": "दुय्यम सेट करा",
+    "helpful": "उपयुक्त",
+    "markOutdated": "जुने"
   }
 }

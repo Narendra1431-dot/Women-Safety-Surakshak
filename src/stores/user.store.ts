@@ -11,6 +11,7 @@ interface UserStore {
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id' | 'isPredefined' | 'order'>) => void;
   updateEmergencyContact: (id: string, patch: Partial<EmergencyContact>) => void;
   setPrimaryContact: (id: string) => void;
+  setSecondaryContact: (id: string) => void;
   removeEmergencyContact: (id: string) => void;
   setLoadingProfile: (loading: boolean) => void;
   reset: () => void;
@@ -66,7 +67,14 @@ export const useUserStore = create<UserStore>((set, get) => ({
   },
   setPrimaryContact: (id): void => {
     const updated = get().emergencyContacts.map((c) =>
-      c.isPredefined ? c : { ...c, isPrimary: c.id === id },
+      c.isPredefined ? c : { ...c, isPrimary: c.id === id, isSecondary: c.id === id ? false : c.isSecondary },
+    );
+    persistContacts(updated);
+    set({ emergencyContacts: updated });
+  },
+  setSecondaryContact: (id): void => {
+    const updated = get().emergencyContacts.map((c) =>
+      c.isPredefined ? c : { ...c, isSecondary: c.id === id && !c.isPrimary },
     );
     persistContacts(updated);
     set({ emergencyContacts: updated });

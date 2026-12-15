@@ -96,3 +96,13 @@ export function formatCountdown(seconds: number): string {
   const rest = safeSeconds % SECONDS_PER_HOUR;
   return `${hours}:${pad(Math.floor(rest / SECONDS_PER_MINUTE))}:${pad(rest % SECONDS_PER_MINUTE)}`;
 }
+
+export function toDateTimeLocalValue(ms: number): string {
+  const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+  const y = d.getFullYear();
+  const m = pad(d.getMonth() + 1);
+  const day = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const mm = pad(d.getMinutes());
+  return `${y}-${m}-${day}T${hh}:${mm}`;
+}

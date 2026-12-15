@@ -929,5 +929,10 @@
     "retry": "మళ్లీ ప్రయత్నించండి",
     "block": "బ్లాక్ చేయండి",
     "report": "నివేదించండి"
+  },
+  "safetyWorkflow": {
+    "setSecondary": "సెకండరీగా సెట్ చేయి",
+    "helpful": "సహాయకరం",
+    "markOutdated": "పాతది"
   }
 }

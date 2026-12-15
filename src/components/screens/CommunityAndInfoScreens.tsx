@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
+  Clock,
   Flag,
   HelpCircle,
   Lightbulb,
@@ -11,10 +12,16 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ThumbsUp,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ALL_CATEGORIES, APP_CONFIG } from '@/constants/config';
+import {
+  fetchRemoteCommunityPosts,
+  interactWithRemoteCommunityPost,
+  type RemoteCommunityPost,
+} from '@/services/community/community-feed.service';
 import {
   FAQS_DATA,
   LAWS_DATA,
@@ -44,8 +51,63 @@ export function CommunityScreen(): React.JSX.Element {
   const [postType, setPostType] = useState<PostType>('text');
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [includeLocation, setIncludeLocation] = useState(false);
+  const [remotePosts, setRemotePosts] = useState<RemoteCommunityPost[]>([]);
 
   const userCity = profile?.city || 'Mumbai';
+  const currentUserId = profile?.userId ?? 'guest_user';
+
+  useEffect(() => {
+    let active = true;
+    void fetchRemoteCommunityPosts(currentUserId, { limit: 30 }).then((res) => {
+      if (active && res.posts.length > 0) {
+        setRemotePosts(res.posts);
+      }
+    });
+    if (typeof EventSource !== 'undefined') {
+      try {
+        const es = new EventSource('/api/community/stream');
+        es.addEventListener('new_post', (ev) => {
+          try {
+            const p = JSON.parse((ev as MessageEvent).data) as RemoteCommunityPost;
+            if (!active || !p?.id) return;
+            setRemotePosts((prev) =>
+              prev.some((x) => x.id === p.id) ? prev : [p, ...prev].slice(0, 50),
+            );
+          } catch {
+            // ignore
+          }
+        });
+        es.addEventListener('post_updated', (ev) => {
+          try {
+            const patch = JSON.parse((ev as MessageEvent).data) as {
+              id: string;
+              helpfulCount: number;
+              outdatedCount: number;
+              reportCount: number;
+              isHidden: boolean;
+            };
+            if (!active || !patch?.id) return;
+            setRemotePosts((prev) =>
+              prev
+                .map((p) => (p.id === patch.id ? { ...p, ...patch } : p))
+                .filter((p) => !(p as { isHidden?: boolean }).isHidden),
+            );
+          } catch {
+            // ignore
+          }
+        });
+        return () => {
+          active = false;
+          es.close();
+        };
+      } catch {
+        // ignore SSE errors offline
+      }
+    }
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
 
   const visiblePosts = useMemo(() => {
     return posts.filter((post) => {
@@ -191,6 +253,57 @@ export function CommunityScreen(): React.JSX.Element {
 
       {/* Feed */}
       <div className="space-y-3">
+        {remotePosts.map((rp) => (
+          <div
+            key={rp.id}
+            data-testid={`remote-community-post-${rp.id}`}
+            className="rounded-2xl border border-shakti-purple/25 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-ink dark:text-off-white">
+                    {rp.isAnonymous ? 'Anonymous' : rp.authorName}
+                  </span>
+                  <span className="rounded bg-shakti-purple/10 px-2 py-0.5 text-[10px] font-bold uppercase text-shakti-purple">
+                    {rp.category.replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone dark:text-dark-text-secondary">
+                  {rp.approximateLocation} • {formatTimestamp(new Date(rp.serverTimestamp))}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void interactWithRemoteCommunityPost(currentUserId, rp.id, 'report')}
+                title="Report post"
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-stone hover:bg-error-red/10 hover:text-error-red cursor-pointer"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                {rp.reportCount > 0 ? rp.reportCount : ''}
+              </button>
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-ink dark:text-off-white">{rp.content}</p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void interactWithRemoteCommunityPost(currentUserId, rp.id, 'helpful')}
+                className="inline-flex items-center gap-1 rounded-xl bg-off-white px-2.5 py-1 text-[11px] font-semibold text-ink dark:bg-near-black dark:text-off-white cursor-pointer"
+              >
+                <ThumbsUp className="h-3 w-3 text-forest-green" />
+                {t('safetyWorkflow.helpful', 'Helpful')} ({rp.helpfulCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => void interactWithRemoteCommunityPost(currentUserId, rp.id, 'outdated')}
+                className="inline-flex items-center gap-1 rounded-xl bg-off-white px-2.5 py-1 text-[11px] font-semibold text-stone dark:bg-near-black dark:text-dark-text-secondary cursor-pointer"
+              >
+                <Clock className="h-3 w-3" />
+                {t('safetyWorkflow.markOutdated', 'Outdated')} ({rp.outdatedCount})
+              </button>
+            </div>
+          </div>
+        ))}
         {visiblePosts.map((post) => {
           const millis = toMillis(post.createdAt) ?? Date.now();
           return (

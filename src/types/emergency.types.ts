@@ -147,3 +147,34 @@ export interface CheckInEscalationAttempt {
   error?: string;
   serverSynced?: boolean;
 }
+
+export type IncidentSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type SafetyStatus = 'safe' | 'in_danger' | 'need_help' | 'unknown';
+export type AttachmentType = 'photo' | 'video' | 'audio' | 'document' | 'voice_note';
+
+export interface IncidentAttachment {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  type: AttachmentType;
+  dataUrl?: string;
+  localPath?: string;
+  durationSeconds?: number;
+  uploadStatus: 'pending' | 'uploading' | 'uploaded' | 'failed' | 'local_only';
+  uploadProgress?: number;
+  downloadUrl?: string;
+  thumbnailUrl?: string;
+  createdAt: number;
+}
+
+export interface VoiceTranscription {
+  id: string;
+  attachmentId: string;
+  transcript: string;
+  language: 'en' | 'te' | 'hi' | 'mr' | 'auto';
+  confidence: number;
+  isEdited: boolean;
+  createdAt: number;
+  updatedAt: number;
+}

@@ -20,7 +20,10 @@ let lastNearbyHelpMeta: { cached: boolean; retrievedAt: number | null; source: s
   source: null,
 };
 const NEARBY_SEARCH_RADIUS_METERS = 10000;
-const NEARBY_TIMEOUT_MS = 50_000;
+const NEARBY_TIMEOUT_MS = 25_000;
+const NEARBY_FAST_PATH_TIMEOUT_MS = 4_000;
+const NEARBY_LOCAL_CACHE_KEY = 'surakshak_nearby_cache_v1';
+const NEARBY_PERSIST_TTL_MS = 15 * 60_000;
 
 export function getLastNearbyHelpMeta(): {
   cached: boolean;
@@ -61,7 +64,53 @@ function storeNearbyCache(cacheKey: string, places: NearbyPlace[], source: strin
     source,
     places,
   });
+  try {
+    const raw = localStorage.getItem(NEARBY_LOCAL_CACHE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const keys = Object.keys(map);
+    if (keys.length >= 4 && !map[cacheKey]) {
+      delete map[keys[0]];
+    }
+    map[cacheKey] = {
+      expiresAt: retrievedAt + NEARBY_PERSIST_TTL_MS,
+      retrievedAt,
+      source,
+      places: places.slice(0, 120),
+    };
+    localStorage.setItem(NEARBY_LOCAL_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
   lastNearbyHelpMeta = { cached: false, retrievedAt, source };
+}
+
+export function getCachedNearbyHelpPlaces(
+  latitude: number,
+  longitude: number,
+  radiusMeters = NEARBY_SEARCH_RADIUS_METERS,
+): { places: NearbyPlace[]; retrievedAt: number; source: string } | null {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  const safeRadius = Math.max(1000, Math.min(25000, Math.round(radiusMeters)));
+  const cacheKey = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${safeRadius}`;
+  const mem = NEARBY_CLIENT_CACHE.get(cacheKey);
+  if (mem && mem.expiresAt > Date.now() && mem.places.length > 0) {
+    return { places: mem.places, retrievedAt: mem.retrievedAt, source: mem.source };
+  }
+  try {
+    const raw = localStorage.getItem(NEARBY_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<
+      string,
+      { expiresAt: number; retrievedAt: number; source: string; places: NearbyPlace[] }
+    >;
+    const entry = map[cacheKey];
+    if (entry && entry.expiresAt > Date.now() && Array.isArray(entry.places) && entry.places.length > 0) {
+      return { places: entry.places, retrievedAt: entry.retrievedAt, source: entry.source };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 interface OverpassElement {
@@ -397,6 +446,7 @@ export async function fetchRealNearbyHelpPlaces(
   longitude: number,
   externalSignal?: AbortSignal,
   radiusMeters = NEARBY_SEARCH_RADIUS_METERS,
+  onPartialResults?: (places: NearbyPlace[], meta: { source: string; partial: boolean }) => void,
 ): Promise<NearbyPlace[]> {
   if (
     !Number.isFinite(latitude) ||
@@ -425,7 +475,8 @@ export async function fetchRealNearbyHelpPlaces(
     return IN_FLIGHT_NEARBY_REQUESTS.get(cacheKey)!;
   }
 
-  const query = `[out:json][timeout:20];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${safeRadius},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${safeRadius},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$"](around:${safeRadius},${latitude},${longitude});way["shop"~"^(supermarket|convenience|bakery|department_store|mall)$"](around:${safeRadius},${latitude},${longitude});node["highway"="bus_stop"](around:${safeRadius},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${safeRadius},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${safeRadius},${latitude},${longitude});node["emergency"="ambulance_station"](around:${safeRadius},${latitude},${longitude}););out center 300;`;
+  const query = `[out:json][timeout:12];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${safeRadius},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${safeRadius},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$"](around:${safeRadius},${latitude},${longitude});way["shop"~"^(supermarket|convenience|bakery|department_store|mall)$"](around:${safeRadius},${latitude},${longitude});node["highway"="bus_stop"](around:${safeRadius},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${safeRadius},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${safeRadius},${latitude},${longitude});node["emergency"="ambulance_station"](around:${safeRadius},${latitude},${longitude}););out center 300;`;
+  const priorityQuery = `[out:json][timeout:4];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility)$"](around:${safeRadius},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility)$"](around:${safeRadius},${latitude},${longitude});node["emergency"="ambulance_station"](around:${safeRadius},${latitude},${longitude}););out center 80;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), NEARBY_TIMEOUT_MS);
@@ -476,7 +527,46 @@ export async function fetchRealNearbyHelpPlaces(
     return results.sort((a, b) => a.distanceKm - b.distanceKm);
   };
 
-  try {
+  const runExecution = async (): Promise<NearbyPlace[]> => {
+    // Fast-path parallel emergency query so first useful results appear within <5s
+    let priorityPlaces: NearbyPlace[] = [];
+    if (!isTestEnv && onPartialResults) {
+      const fastEndpoints = OVERPASS_ENDPOINTS.filter((e) => !isCircuitOpen(e)).slice(0, 2);
+      if (fastEndpoints.length > 0) {
+        try {
+          const fastController = new AbortController();
+          const fastTimer = setTimeout(() => fastController.abort(), NEARBY_FAST_PATH_TIMEOUT_MS);
+          try {
+            priorityPlaces = await Promise.any(
+              fastEndpoints.map(async (ep) => {
+                const res = await fetch(ep, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+                  body: `data=${encodeURIComponent(priorityQuery)}`,
+                  signal: fastController.signal,
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = (await res.json()) as OverpassResponse;
+                if (!Array.isArray(data.elements) || data.elements.length === 0) {
+                  throw new Error('empty_fast_path');
+                }
+                const parsed = parseOverpassElements(data.elements);
+                if (parsed.length === 0) throw new Error('empty_parsed');
+                return parsed;
+              }),
+            );
+            if (priorityPlaces.length > 0 && !controller.signal.aborted) {
+              onPartialResults(priorityPlaces, { source: 'openstreetmap', partial: true });
+            }
+          } finally {
+            clearTimeout(fastTimer);
+          }
+        } catch {
+          // Fast-path is opportunistic; continue to primary proxy / full Overpass / Photon
+        }
+      }
+    }
+
     try {
       const apiBase =
         (typeof import.meta !== 'undefined' &&
@@ -609,124 +699,139 @@ export async function fetchRealNearbyHelpPlaces(
       }
     }
 
-    // Nominatim bounded fallback when Overpass returns 0 POIs or fails with HTTP 429/502/503/504
-    const delta = Math.max(0.045, Math.min(0.12, radiusMeters / 111000));
-    const viewbox = `${longitude - delta},${latitude + delta},${longitude + delta},${latitude - delta}`;
-    const categoriesToSearch: Array<{ q: string; cat: HelpCategory }> = [
-      { q: 'police', cat: 'police' },
-      { q: 'hospital', cat: 'hospital' },
-      { q: 'clinic', cat: 'clinic' },
-      { q: 'pharmacy', cat: 'pharmacy' },
-      { q: 'grocery', cat: 'grocery' },
-      { q: 'shop', cat: 'shop' },
-      { q: 'bakery', cat: 'bakery' },
-      { q: 'restaurant', cat: 'restaurant' },
-      { q: 'petrol', cat: 'petrol_station' },
-      { q: 'bus stop', cat: 'public_transport' },
-      { q: 'fire station', cat: 'fire_station' },
-    ];
-    const nomSeen = new Set<string>();
-    const nomResults: NearbyPlace[] = [];
-    for (const item of categoriesToSearch) {
-      try {
-        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=${encodeURIComponent(viewbox)}&q=${encodeURIComponent(item.q)}`;
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res?.ok) continue;
-        const rows = (await res.json()) as Array<{
-          place_id?: number;
-          display_name?: string;
-          lat?: string;
-          lon?: string;
-        }>;
-        for (const r of rows) {
-          const lat = Number(r.lat);
-          const lon = Number(r.lon);
-          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const parts = (r.display_name ?? '').split(',');
-          const name = parts[0]?.trim() || item.q;
-          const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
-          if (nomSeen.has(dedupeKey)) continue;
-          nomSeen.add(dedupeKey);
-          nomResults.push({
-            id: `nom_${item.cat}_${r.place_id ?? Math.random()}`,
-            name,
-            address: parts.slice(1, 4).join(', ').trim() || 'Nearby area',
-            latitude: lat,
-            longitude: lon,
-            isOpen: null,
-            distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
-            category: item.cat,
-            source: 'openstreetmap',
-          });
-        }
-      } catch {
-        // ignore individual Nominatim category failure so remaining categories still display
-      }
-    }
-    if (nomResults.length > 0) {
-      const sorted = nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
-      storeNearbyCache(cacheKey, sorted, 'nominatim');
-      return sorted;
-    }
-
-    // Photon OSM fallback (browser-friendly CORS & no User-Agent restriction)
+    // Parallel Photon OSM fallback (browser-friendly CORS & fast parallel queries, never blocking on sequential Nominatim loops)
     const photonSeen = new Set<string>();
     const photonResults: NearbyPlace[] = [];
-    for (const item of [
-      { q: 'hospital', cat: 'hospital' as HelpCategory },
-      { q: 'police', cat: 'police' as HelpCategory },
-      { q: 'pharmacy', cat: 'pharmacy' as HelpCategory },
-      { q: 'supermarket', cat: 'grocery' as HelpCategory },
-      { q: 'restaurant', cat: 'restaurant' as HelpCategory },
-    ]) {
-      try {
-        const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(item.q)}&lat=${latitude}&lon=${longitude}&limit=5`;
-        const pRes = await fetch(pUrl, { signal: controller.signal });
-        if (!pRes?.ok) continue;
-        const pJson = (await pRes.json()) as {
-          features?: Array<{
-            geometry?: { coordinates?: [number, number] };
-            properties?: { osm_id?: number; name?: string; street?: string; district?: string; city?: string };
-          }>;
-        };
-        for (const f of pJson.features ?? []) {
-          const coords = f.geometry?.coordinates;
-          if (!coords || coords.length < 2) continue;
-          const lon = Number(coords[0]);
-          const lat = Number(coords[1]);
-          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const name = f.properties?.name?.trim() || item.q;
-          const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
-          if (photonSeen.has(dedupeKey)) continue;
-          photonSeen.add(dedupeKey);
-          const addr = [f.properties?.street, f.properties?.district, f.properties?.city].filter(Boolean).join(', ') || 'OpenStreetMap area';
-          photonResults.push({
-            id: `photon_${item.cat}_${f.properties?.osm_id ?? Math.random()}`,
-            name,
-            address: addr,
-            latitude: lat,
-            longitude: lon,
-            isOpen: null,
-            distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
-            category: item.cat,
-            source: 'openstreetmap',
-          });
+    const photonCategories: Array<{ q: string; cat: HelpCategory }> = [
+      { q: 'hospital', cat: 'hospital' },
+      { q: 'police', cat: 'police' },
+      { q: 'pharmacy', cat: 'pharmacy' },
+      { q: 'supermarket', cat: 'grocery' },
+      { q: 'restaurant', cat: 'restaurant' },
+    ];
+    await Promise.allSettled(
+      photonCategories.map(async (item) => {
+        try {
+          const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(item.q)}&lat=${latitude}&lon=${longitude}&limit=5`;
+          const pRes = await fetch(pUrl, { signal: controller.signal });
+          if (!pRes?.ok) return;
+          const pJson = (await pRes.json()) as {
+            features?: Array<{
+              geometry?: { coordinates?: [number, number] };
+              properties?: { osm_id?: number; name?: string; street?: string; district?: string; city?: string };
+            }>;
+          };
+          for (const f of pJson.features ?? []) {
+            const coords = f.geometry?.coordinates;
+            if (!coords || coords.length < 2) continue;
+            const lon = Number(coords[0]);
+            const lat = Number(coords[1]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+            const name = f.properties?.name?.trim() || item.q;
+            const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
+            if (photonSeen.has(dedupeKey)) continue;
+            photonSeen.add(dedupeKey);
+            const addr = [f.properties?.street, f.properties?.district, f.properties?.city].filter(Boolean).join(', ') || 'OpenStreetMap area';
+            photonResults.push({
+              id: `photon_${item.cat}_${f.properties?.osm_id ?? Math.random()}`,
+              name,
+              address: addr,
+              latitude: lat,
+              longitude: lon,
+              isOpen: null,
+              distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
+              category: item.cat,
+              source: 'openstreetmap',
+            });
+          }
+        } catch {
+          // ignore individual Photon failure
         }
-      } catch {
-        // ignore individual Photon failure
-      }
-    }
+      }),
+    );
     if (photonResults.length > 0) {
       const sorted = photonResults.sort((a, b) => a.distanceKm - b.distanceKm);
       storeNearbyCache(cacheKey, sorted, 'openstreetmap');
       return sorted;
     }
 
+    // Bounded parallel Nominatim fallback when Overpass and Photon return 0 POIs
+    const delta = Math.max(0.045, Math.min(0.12, radiusMeters / 111000));
+    const viewbox = `${longitude - delta},${latitude + delta},${longitude + delta},${latitude - delta}`;
+    const nomCategories: Array<{ q: string; cat: HelpCategory }> = [
+      { q: 'police', cat: 'police' },
+      { q: 'hospital', cat: 'hospital' },
+      { q: 'clinic', cat: 'clinic' },
+      { q: 'pharmacy', cat: 'pharmacy' },
+      { q: 'grocery', cat: 'grocery' },
+      { q: 'bakery', cat: 'bakery' },
+      { q: 'restaurant', cat: 'restaurant' },
+    ];
+    const nomSeen = new Set<string>();
+    const nomResults: NearbyPlace[] = [];
+    await Promise.allSettled(
+      nomCategories.map(async (item) => {
+        try {
+          const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=${encodeURIComponent(viewbox)}&q=${encodeURIComponent(item.q)}`;
+          const res = await fetch(url, { signal: controller.signal });
+          if (!res?.ok) return;
+          const rows = (await res.json()) as Array<{
+            place_id?: number;
+            display_name?: string;
+            lat?: string;
+            lon?: string;
+          }>;
+          for (const r of rows) {
+            const lat = Number(r.lat);
+            const lon = Number(r.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+            const parts = (r.display_name ?? '').split(',');
+            const name = parts[0]?.trim() || item.q;
+            const dedupeKey = `${item.cat}:${name.toLowerCase()}:${lat.toFixed(4)}:${lon.toFixed(4)}`;
+            if (nomSeen.has(dedupeKey)) continue;
+            nomSeen.add(dedupeKey);
+            nomResults.push({
+              id: `nom_${item.cat}_${r.place_id ?? Math.random()}`,
+              name,
+              address: parts.slice(1, 4).join(', ').trim() || 'Nearby area',
+              latitude: lat,
+              longitude: lon,
+              isOpen: null,
+              distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
+              category: item.cat,
+              source: 'openstreetmap',
+            });
+          }
+        } catch {
+          // ignore individual Nominatim failure
+        }
+      }),
+    );
+    if (nomResults.length > 0) {
+      const sorted = nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
+      storeNearbyCache(cacheKey, sorted, 'nominatim');
+      return sorted;
+    }
+
+    if (priorityPlaces.length > 0) {
+      storeNearbyCache(cacheKey, priorityPlaces, 'openstreetmap');
+      return priorityPlaces;
+    }
+
     if (lastHttpStatus !== null) {
       throw new Error(`Nearby help request failed with HTTP ${lastHttpStatus}`);
     }
     return [];
+  };
+
+  try {
+    const promise = runExecution();
+    if (!isTestEnv && !externalSignal) {
+      IN_FLIGHT_NEARBY_REQUESTS.set(cacheKey, promise);
+    }
+    return await promise;
   } finally {
+    IN_FLIGHT_NEARBY_REQUESTS.delete(cacheKey);
     clearTimeout(timeoutId);
     externalSignal?.removeEventListener('abort', onAbort);
   }
