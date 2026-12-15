@@ -258,11 +258,11 @@ export function MapScreen({
         if (signal?.aborted) return;
         const msg = err instanceof Error ? err.message : '';
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          setNearbyError('No internet connection. Connect to Wi-Fi or mobile data and try again.');
+          setNearbyError(t('ui.nearbyErrorOffline', 'No internet connection. Connect to Wi-Fi or mobile data and try again.'));
         } else if (msg.includes('429')) {
-          setNearbyError('Location provider is temporarily busy (rate limited). Please try again in a moment.');
+          setNearbyError(t('ui.nearbyErrorRateLimited', 'Location provider is temporarily busy (rate limited). Please try again in a moment.'));
         } else {
-          setNearbyError('Unable to load nearby locations right now. Please try again.');
+          setNearbyError(t('ui.nearbyErrorUnavailable', 'Unable to load nearby locations right now. Please try again.'));
         }
       } finally {
         if (!signal?.aborted) {
@@ -821,11 +821,11 @@ export function MapScreen({
           <span>
             {currentLocation
               ? refreshingGps
-                ? 'Updating current location'
-                : 'Using your current GPS'
+                ? t('ui.nearbyUpdatingGps', 'Updating current location')
+                : t('ui.nearbyUsingGps', 'Using your current GPS')
               : gpsStatus === 'permission_denied'
-                ? 'Requesting location permission'
-                : 'GPS location unavailable'}
+                ? t('ui.nearbyRequestingGps', 'Requesting location permission')
+                : t('ui.nearbyGpsUnavailable', 'GPS location unavailable')}
           </span>
         </div>
 
@@ -1027,10 +1027,10 @@ export function MapScreen({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-shakti-purple/25 bg-white px-3.5 py-2.5 text-[11px] dark:bg-[#140f24]">
             <div>
               <p className="font-bold text-ink dark:text-off-white">
-                Nearby Locations ({nearbyRadiusMeters / 1000} km radius)
+                {t('ui.nearbyLocationsTitle', 'Nearby Locations')} ({nearbyRadiusMeters / 1000} km)
               </p>
               <p className="text-[11px] text-stone dark:text-purple-200/75">
-                Find police, hospitals, shops and more around you.
+                {t('ui.nearbyLocationsSubtitle', 'Find police, hospitals, shops and more around you.')}
               </p>
               <p className="mt-0.5 text-[10px] text-stone dark:text-dark-text-secondary">
                 {nearbyLastUpdatedAt
@@ -1069,7 +1069,7 @@ export function MapScreen({
               <input
                 value={nearbySearch}
                 onChange={(e) => setNearbySearch(e.target.value)}
-                placeholder="Search emergency services..."
+                placeholder={t('ui.nearbySearchPlaceholder', 'Search emergency services...')}
                 className="w-full rounded-xl border border-shakti-purple/25 bg-white pl-9 pr-3 py-2 text-xs dark:bg-[#140f24] dark:text-off-white"
               />
             </div>
@@ -1081,16 +1081,16 @@ export function MapScreen({
               }}
               className="rounded-xl border border-shakti-purple/25 bg-white px-3 py-2 text-xs font-semibold dark:bg-[#140f24] cursor-pointer"
             >
-              Refresh
+              {t('ui.nearbyRefresh', 'Refresh')}
             </button>
           </div>
 
           <div className="rounded-3xl border border-shakti-purple/25 bg-white p-3.5 shadow-lg dark:bg-[#160f2b]">
             <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-shakti-purple/35" />
             <div className="flex items-center justify-between text-xs font-bold text-ink dark:text-off-white">
-              <span>Nearby Places (All Categories)</span>
+              <span>{t('ui.nearbyPlacesAllHeading', 'Nearby Places (All Categories)')}</span>
               <span className="text-[11px] font-semibold text-shakti-purple dark:text-purple-300">
-                {nearbyPlaces.length} results within {nearbyRadiusMeters / 1000} km
+                {t('ui.nearbyResultsWithin', { count: nearbyPlaces.length, km: nearbyRadiusMeters / 1000 })}
               </span>
             </div>
 
@@ -1104,7 +1104,7 @@ export function MapScreen({
                     : 'bg-off-white text-stone border border-shakti-purple/20 dark:bg-[#1f163b] dark:text-purple-200/85'
                 }`}
               >
-                All
+                {t('ui.nearbyCategoryAll', 'All')}
               </button>
               {HELP_CATEGORIES.map((cat) => (
                 <button
@@ -1176,14 +1176,14 @@ export function MapScreen({
             </div>
           ) : nearbyPlaces.length === 0 ? (
             <div className="rounded-2xl border border-shakti-purple/25 bg-white p-6 text-center text-xs text-stone dark:bg-[#140f24] dark:text-dark-text-secondary">
-              <p>No nearby locations found within {nearbyRadiusMeters / 1000} km.</p>
+              <p>{t('ui.nearbyNoResults', { km: nearbyRadiusMeters / 1000 })}</p>
               {nearbyRadiusMeters < 20000 && (
                 <button
                   type="button"
                   onClick={() => updateSafetySettings({ nearbyHelpRadiusMeters: 20000 })}
                   className="mt-3 inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-shakti-purple px-4 py-2 text-xs font-bold text-white cursor-pointer"
                 >
-                  Expand Search to 20 km
+                  {t('ui.nearbyExpand20km', 'Expand Search to 20 km')}
                 </button>
               )}
             </div>
@@ -1230,7 +1230,9 @@ export function MapScreen({
                     {selectedPlace.latitude.toFixed(5)}, {selectedPlace.longitude.toFixed(5)} (static map coordinates)
                   </p>
                   <p className="mt-1 font-mono text-xs font-semibold text-ink dark:text-purple-200">
-                    {selectedPlace.phoneNumber ? `Contact: ${selectedPlace.phoneNumber}` : 'Phone number unavailable'}
+                    {selectedPlace.phoneNumber
+                      ? `${selectedPlace.phoneNumber}`
+                      : t('ui.nearbyPhoneUnavailable', 'Phone number unavailable')}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     {selectedPlace.phoneNumber && (
@@ -1255,7 +1257,7 @@ export function MapScreen({
                       className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-gradient-to-r from-shakti-purple to-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow"
                     >
                       <Navigation className="h-3.5 w-3.5" />
-                      GET DIRECTIONS (LIVE LOCATION)
+                      {t('ui.nearbyGetDirectionsLive', 'GET DIRECTIONS (LIVE LOCATION)')}
                     </a>
                     <button
                       type="button"
@@ -1267,7 +1269,9 @@ export function MapScreen({
                       }`}
                     >
                       <Bookmark className="h-3.5 w-3.5" />
-                      {savedPlaceIds.includes(selectedPlace.id) ? 'SAVED' : 'SAVE'}
+                      {savedPlaceIds.includes(selectedPlace.id)
+                        ? t('ui.nearbySaved', 'SAVED')
+                        : t('ui.nearbySave', 'SAVE')}
                     </button>
                   </div>
                 </div>
@@ -1313,7 +1317,9 @@ export function MapScreen({
                           {place.latitude.toFixed(5)}, {place.longitude.toFixed(5)}
                         </p>
                         <p className="mt-0.5 font-mono text-[11px] font-semibold text-stone dark:text-purple-200">
-                          {place.phoneNumber ? `Tel: ${place.phoneNumber}` : 'Phone number unavailable'}
+                          {place.phoneNumber
+                            ? `Tel: ${place.phoneNumber}`
+                            : t('ui.nearbyPhoneUnavailable', 'Phone number unavailable')}
                         </p>
                       </div>
                     </div>
