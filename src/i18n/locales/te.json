@@ -904,5 +904,30 @@
     "iosAppStoreReady": "Apple App Storeలో సురక్షక్‌ను తెరవండి.",
     "iosPwaNotice": "iOS నేటివ్ యాప్ ఇంకా ప్రచురించబడలేదు. Safariలో సురక్షక్ వెబ్ యాప్ / PWA ఉపయోగించండి (Share → Add to Home Screen).",
     "websiteVersion": "వెబ్‌సైట్ / PWA వెర్షన్"
+  },
+  "radarComm": {
+    "nearbySurakshakUsers": "సమీప సురక్షక్ వినియోగదారులు",
+    "verifiedIdentityDesc": "BLE మరియు బ్యాకెండ్ ద్వారా ధృవీకరించబడిన సురక్షక్ ఖాతాలు",
+    "discoverable": "కనిపించేలా ఉంచు",
+    "noSurakshakUsers": "ఇంకా ధృవీకరించబడిన సమీప సురక్షక్ వినియోగదారులు కనుగొనబడలేదు.",
+    "otherBluetoothDevices": "ఇతర బ్లూటూత్ పరికరాలు",
+    "genericBtNotice": "సాధారణ BLE పరికరాలు అనామకంగా ఉంటాయి మరియు సురక్షక్ వినియోగదారులుగా పరిగణించబడవు.",
+    "connect": "కనెక్ట్ చేయండి",
+    "connected": "కనెక్ట్ అయింది",
+    "sendMessage": "సందేశం పంపండి",
+    "messageSent": "సందేశం పంపబడింది",
+    "messageDelivered": "సందేశం చేరింది",
+    "emergencyAlert": "అత్యవసర హెచ్చరిక",
+    "emergencyMessage": "అత్యవసర సందేశం",
+    "viewLocation": "స్థానాన్ని చూడండి",
+    "liveLocation": "లైవ్ స్థానం",
+    "lastKnownLocation": "చివరిగా తెలిసిన స్థానం",
+    "iCanHelp": "నేను సహాయం చేయగలను",
+    "alertAcknowledged": "హెచ్చరిక అంగీకరించబడింది",
+    "online": "ఆన్‌లైన్",
+    "offline": "ఆఫ్‌లైన్",
+    "retry": "మళ్లీ ప్రయత్నించండి",
+    "block": "బ్లాక్ చేయండి",
+    "report": "నివేదించండి"
   }
 }

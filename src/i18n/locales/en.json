@@ -904,5 +904,30 @@
     "iosAppStoreReady": "Open Surakshak on the Apple App Store.",
     "iosPwaNotice": "iOS native IPA is not published yet. Use the Surakshak Web App / PWA in Safari (Share → Add to Home Screen).",
     "websiteVersion": "Website / PWA Version"
+  },
+  "radarComm": {
+    "nearbySurakshakUsers": "Nearby Surakshak Users",
+    "verifiedIdentityDesc": "Authenticated Surakshak accounts via BLE & backend",
+    "discoverable": "Discoverable",
+    "noSurakshakUsers": "No verified nearby Surakshak users discovered yet.",
+    "otherBluetoothDevices": "Other Bluetooth Devices",
+    "genericBtNotice": "Generic BLE devices are anonymized and never treated as Surakshak users.",
+    "connect": "Connect",
+    "connected": "Connected",
+    "sendMessage": "Send Message",
+    "messageSent": "Message Sent",
+    "messageDelivered": "Message Delivered",
+    "emergencyAlert": "Emergency Alert",
+    "emergencyMessage": "Emergency Message",
+    "viewLocation": "View Location",
+    "liveLocation": "Live Location",
+    "lastKnownLocation": "Last Known Location",
+    "iCanHelp": "I Can Help",
+    "alertAcknowledged": "Alert Acknowledged",
+    "online": "Online",
+    "offline": "Offline",
+    "retry": "Retry",
+    "block": "Block",
+    "report": "Report"
   }
 }

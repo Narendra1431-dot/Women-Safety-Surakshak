@@ -904,5 +904,30 @@
     "iosAppStoreReady": "Apple App Store वर सुरक्षक उघडा.",
     "iosPwaNotice": "iOS नेटिव्ह अ‍ॅप अद्याप प्रकाशित झालेले नाही. Safari मध्ये सुरक्षक वेब अ‍ॅप / PWA वापरा (Share → Add to Home Screen).",
     "websiteVersion": "वेबसाइट / PWA आवृत्ती"
+  },
+  "radarComm": {
+    "nearbySurakshakUsers": "जवळचे सुरक्षक वापरकर्ते",
+    "verifiedIdentityDesc": "BLE आणि बॅकएंडद्वारे सत्यापित सुरक्षक खाती",
+    "discoverable": "शोधण्यायोग्य",
+    "noSurakshakUsers": "अद्याप जवळपास कोणतेही सत्यापित सुरक्षक वापरकर्ते आढळले नाहीत.",
+    "otherBluetoothDevices": "इतर ब्लूटूथ डिव्हाइस",
+    "genericBtNotice": "सामान्य BLE डिव्हाइस निनावी ठेवली जातात आणि सुरक्षक वापरकर्ते मानली जात नाहीत.",
+    "connect": "कनेक्ट करा",
+    "connected": "कनेक्ट झाले",
+    "sendMessage": "संदेश पाठवा",
+    "messageSent": "संदेश पाठवला",
+    "messageDelivered": "संदेश पोहोचला",
+    "emergencyAlert": "आणीबाणी सूचना",
+    "emergencyMessage": "आणीबाणी संदेश",
+    "viewLocation": "स्थान पहा",
+    "liveLocation": "लाइव्ह स्थान",
+    "lastKnownLocation": "शेवटचे ज्ञात स्थान",
+    "iCanHelp": "मी मदत करू शकतो/शकते",
+    "alertAcknowledged": "सूचना स्वीकारली",
+    "online": "ऑनलाइन",
+    "offline": "ऑफलाइन",
+    "retry": "पुन्हा प्रयत्न करा",
+    "block": "ब्लॉक करा",
+    "report": "रिपोर्ट करा"
   }
 }

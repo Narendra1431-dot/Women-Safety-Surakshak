@@ -194,6 +194,11 @@ export interface SurakshakNativePluginInterface {
     locationServicesEnabled?: boolean;
   }>;
   getBatteryStatus(): Promise<NativeBatteryStatusPayload>;
+  showEmergencyNotification(options: {
+    sosEventId: string;
+    title: string;
+    preview: string;
+  }): Promise<{ shown: boolean; status: string }>;
   requestBluetoothPermission(): Promise<{ granted: boolean }>;
   startBleRadarScan(options?: {
     scanMode?: 'low_latency' | 'balanced' | 'low_power';
@@ -286,6 +291,7 @@ export interface SurakshakNativePluginInterface {
       address: string;
       rssi: number;
       deviceCategory?: 'surakshak_user' | 'normal_bluetooth';
+      bleToken?: string | null;
     }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(

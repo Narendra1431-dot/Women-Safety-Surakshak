@@ -299,6 +299,62 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         )
     }
 
+    @PluginMethod
+    fun showEmergencyNotification(call: PluginCall) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                call.resolve(JSObject().put("shown", false).put("status", "permission_denied"))
+                return
+            }
+        }
+        val sosEventId = call.getString("sosEventId") ?: "sos_${System.currentTimeMillis()}"
+        val title = call.getString("title") ?: "Surakshak Emergency Alert"
+        val preview = call.getString("preview") ?: "A nearby Surakshak user needs help. Open app to view."
+        val channelId = "surakshak_sos_alerts"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        if (nm == null) {
+            call.resolve(JSObject().put("shown", false).put("status", "unavailable"))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = android.app.NotificationChannel(
+                channelId,
+                "Surakshak Emergency Alerts",
+                android.app.NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Nearby Surakshak emergency SOS alerts"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+            }
+            nm.createNotificationChannel(channel)
+        }
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("sosEventId", sosEventId)
+        }
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = if (launchIntent != null) {
+            PendingIntent.getActivity(context, sosEventId.hashCode(), launchIntent, pendingFlags)
+        } else null
+
+        val notification = androidx.core.app.NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle(title)
+            .setContentText(preview)
+            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .apply {
+                if (pendingIntent != null) setContentIntent(pendingIntent)
+            }
+            .build()
+        nm.notify(sosEventId.hashCode(), notification)
+        call.resolve(JSObject().put("shown", true).put("status", "shown"))
+    }
+
     override fun handleOnDestroy() {
         stopLocationWatchInternal()
         stopBleScanInternal()
@@ -1862,8 +1918,14 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             else -> ScanSettings.SCAN_MODE_LOW_LATENCY
         }
         val scanWindowMs = (call.getInt("scanWindowMs") ?: 25000).toLong().coerceIn(8000L, 30000L)
-        val settings = ScanSettings.Builder().setScanMode(androidScanMode).build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(androidScanMode)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+            .build()
         val lastEmittedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val surakshakManufacturerId = 0x5352
 
         fun anonymizeAddress(addr: String): String {
             return try {
@@ -1888,14 +1950,20 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
             val record = result.scanRecord
             val serviceData = record?.getServiceData(serviceUuid)
+            val mfgData = record?.getManufacturerSpecificData(surakshakManufacturerId)
+            val mfgToken = mfgData?.let { String(it, Charsets.UTF_8).trim() }
+                ?.takeIf { it.startsWith("SR1|") }
+                ?.removePrefix("SR1|")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
             val hasServiceUuid = record?.serviceUuids?.contains(serviceUuid) == true
-            val isSurakshak = hasServiceUuid || serviceData != null
+            val isSurakshak = hasServiceUuid || serviceData != null || mfgToken != null
 
             if (isSurakshak) {
                 discoveredBleDevices[addr] = dev
                 discoveredBleTimestamps[addr] = now
                 val rawAdvId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.removePrefix("WS1|")?.trim()
-                val advertisedId = rawAdvId?.takeIf { it.isNotEmpty() }
+                val advertisedId = mfgToken ?: rawAdvId?.takeIf { it.isNotEmpty() }
                 val suffix = addr.replace(":", "").takeLast(8).uppercase()
                 val participantId = advertisedId ?: "WS-$suffix"
                 notifyListeners(
@@ -1905,6 +1973,7 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                         .put("address", addr)
                         .put("rssi", result.rssi)
                         .put("deviceCategory", "surakshak_user")
+                        .put("bleToken", advertisedId ?: org.json.JSONObject.NULL)
                 )
             } else {
                 // Normal Bluetooth LE device: strictly anonymized, never stored for GATT messaging
@@ -2134,10 +2203,13 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
                 .setConnectable(true)
                 .build()
-            val rawPid = (call.getString("participantId") ?: "WS-PEER").take(11).toByteArray(Charsets.UTF_8)
+            val tokenStr = (call.getString("participantId") ?: "WS-PEER").take(11)
+            val rawPid = "WS1|$tokenStr".take(13).toByteArray(Charsets.UTF_8)
+            val compactMfgPayload = "SR1|${tokenStr.take(8)}".toByteArray(Charsets.UTF_8)
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .addServiceUuid(ParcelUuid(serviceUuid))
+                .addManufacturerData(0x5352, compactMfgPayload)
                 .build()
             val scanResponse = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)

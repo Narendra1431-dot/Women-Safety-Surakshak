@@ -28,6 +28,27 @@ import type {
   RadarParticipant,
   RadarScanState,
 } from '@/types/radar.types';
+import {
+  acknowledgeRadarSosApi,
+  blockRadarUserApi,
+  broadcastRadarSosApi,
+  buildLocalizedRadarSosMessage,
+  clearOfflineRadarMessageQueue,
+  endRadarSosApi,
+  enqueueOfflineRadarMessage,
+  fetchRadarMessagesApi,
+  type IncomingSosAlertEvent,
+  publishRadarPresence,
+  type RadarChatMessage,
+  readOfflineRadarMessageQueue,
+  reportRadarUserApi,
+  resolveNearbySurakshakUsers,
+  respondConnectionRequestApi,
+  sendConnectionRequestApi,
+  sendRadarMessageApi,
+  updateRadarSosLocationApi,
+  type VerifiedSurakshakUser,
+} from '@/services/radar/radar-sync.service';
 import type { EmergencyContact, Language } from '@/types/user.types';
 
 const RADAR_HISTORY_STORAGE_KEY = 'ws_radar_alert_history';
@@ -36,6 +57,7 @@ const blePeerAddresses = new Map<string, string>();
 const bleReplayGuard = new BleReplayGuard();
 const STALE_PEER_MS = 60_000;
 let bleListenerAttached = false;
+let radarEventSource: EventSource | null = null;
 
 function loadStoredAlertHistory(): MeshEmergencyRecord[] {
   try {
@@ -96,6 +118,82 @@ interface RadarState {
   customMessage: string;
   lastError: string | null;
   lastAlertTapAt: number;
+  discoverable: boolean;
+  nearbySosSmsConsent: boolean;
+  verifiedUsers: VerifiedSurakshakUser[];
+  messagesByPeer: Record<string, RadarChatMessage[]>;
+  blockedUserIds: string[];
+  incomingSosAlerts: IncomingSosAlertEvent[];
+  dismissedSosEventIds: string[];
+  acknowledgedSosEventIds: string[];
+  activeSosBroadcastId: string | null;
+  streamConnected: boolean;
+
+  setDiscoverable: (enabled: boolean) => void;
+  setNearbySosSmsConsent: (enabled: boolean) => void;
+  syncPresenceAndResolve: (params: {
+    userId: string;
+    displayName: string;
+    latitude: number | null;
+    longitude: number | null;
+    accuracy: number | null;
+  }) => Promise<void>;
+  connectRadarStream: (userId: string) => void;
+  disconnectRadarStream: () => void;
+  sendVerifiedConnectionRequest: (
+    userId: string,
+    targetUserId: string,
+    displayName: string,
+  ) => Promise<boolean>;
+  respondVerifiedConnection: (
+    userId: string,
+    fromUserId: string,
+    accepted: boolean,
+  ) => Promise<boolean>;
+  loadChatHistory: (userId: string, peerId: string) => Promise<void>;
+  sendChatMessage: (params: {
+    userId: string;
+    senderName: string;
+    recipientId: string;
+    text: string;
+    kind?: 'chat' | 'sos_reply';
+    sosEventId?: string;
+  }) => Promise<{ ok: boolean; queuedOffline?: boolean; error?: string }>;
+  flushOfflineMessages: (userId: string) => Promise<number>;
+  blockVerifiedUser: (userId: string, targetUserId: string) => Promise<boolean>;
+  reportVerifiedUser: (userId: string, targetUserId: string, reason: string) => Promise<boolean>;
+  broadcastSosToNearbyUsers: (params: {
+    userId: string;
+    senderName: string;
+    sosEventId: string;
+    language: Language;
+    locationUrl: string | null;
+    locationStatus: 'fresh' | 'last_known' | 'unavailable';
+    latitude: number | null;
+    longitude: number | null;
+    accuracy: number | null;
+    locationTimestamp: number | null;
+    batteryPercent: number | null;
+    isCharging: boolean | null;
+  }) => Promise<{ ok: boolean; inAppSentCount: number; pushAcceptedCount: number }>;
+  receiveIncomingSosAlert: (alert: IncomingSosAlertEvent) => void;
+  acknowledgeIncomingSos: (
+    userId: string,
+    sosEventId: string,
+    displayName: string,
+    note?: string,
+  ) => Promise<boolean>;
+  dismissIncomingSos: (sosEventId: string) => void;
+  updateActiveSosLocation: (
+    userId: string,
+    loc: {
+      latitude: number;
+      longitude: number;
+      accuracy?: number | null;
+      locationStatus?: 'fresh' | 'last_known';
+    },
+  ) => Promise<void>;
+  endActiveSosBroadcast: (userId: string, reason?: 'ended' | 'cancelled') => Promise<void>;
 
   initializeRadar: () => Promise<void>;
   startRadar: () => Promise<void>;
@@ -150,6 +248,16 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   customMessage: DEFAULT_MESH_ALERT_MESSAGE,
   lastError: null,
   lastAlertTapAt: 0,
+  discoverable: true,
+  nearbySosSmsConsent: false,
+  verifiedUsers: [],
+  messagesByPeer: {},
+  blockedUserIds: [],
+  incomingSosAlerts: [],
+  dismissedSosEventIds: [],
+  acknowledgedSosEventIds: [],
+  activeSosBroadcastId: null,
+  streamConnected: false,
 
   initializeRadar: async (): Promise<void> => {
     const caps = await loadWebRadarCapabilities();
@@ -678,5 +786,402 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       activeAlert: cancelled,
       alertHistory: nextHistory,
     });
+  },
+
+  setDiscoverable: (enabled: boolean): void => {
+    set({ discoverable: enabled });
+  },
+
+  setNearbySosSmsConsent: (enabled: boolean): void => {
+    set({ nearbySosSmsConsent: enabled });
+  },
+
+  syncPresenceAndResolve: async (params): Promise<void> => {
+    const state = get();
+    const discoveryMethod =
+      state.blePeripheralSupported === false
+        ? 'backend'
+        : state.bluetoothStatus === 'active'
+          ? 'hybrid'
+          : 'backend';
+    await publishRadarPresence(params.userId, {
+      displayName: params.displayName,
+      discoverable: state.discoverable,
+      bleToken: state.anonymousId,
+      discoveryMethod,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      accuracy: params.accuracy,
+      shareLocationConsent: state.shareLocationEnabled,
+    });
+    const bleTokens = state.participants
+      .filter((p) => p.deviceCategory !== 'normal_bluetooth')
+      .map((p) => p.participantId);
+    const resolved = await resolveNearbySurakshakUsers(params.userId, {
+      bleTokens,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      radiusMeters: 5000,
+    });
+    const blocked = new Set(get().blockedUserIds);
+    set({
+      verifiedUsers: resolved.filter((u) => !blocked.has(u.userId)),
+    });
+  },
+
+  connectRadarStream: (userId: string): void => {
+    if (typeof EventSource === 'undefined' || !userId) return;
+    if (radarEventSource) return;
+    try {
+      const es = new EventSource('/api/radar/stream');
+      radarEventSource = es;
+      es.addEventListener('connected', () => {
+        set({ streamConnected: true });
+        void get().flushOfflineMessages(userId);
+      });
+      es.addEventListener('connection_request', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            fromUserId: string;
+            fromDisplayName: string;
+          };
+          set((state) => ({
+            verifiedUsers: state.verifiedUsers.map((u) =>
+              u.userId === data.fromUserId ? { ...u, connectionStatus: 'pending_incoming' } : u,
+            ),
+          }));
+        } catch {
+          // ignore malformed SSE
+        }
+      });
+      es.addEventListener('connection_updated', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            toUserId: string;
+            status: 'accepted' | 'rejected';
+          };
+          set((state) => ({
+            verifiedUsers: state.verifiedUsers.map((u) =>
+              u.userId === data.toUserId
+                ? { ...u, connectionStatus: data.status === 'accepted' ? 'accepted' : 'none' }
+                : u,
+            ),
+          }));
+        } catch {
+          // ignore
+        }
+      });
+      es.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse((ev as MessageEvent).data) as RadarChatMessage | null;
+          if (!msg || !msg.senderId) return;
+          const peerId = msg.senderId === userId ? msg.recipientId : msg.senderId;
+          set((state) => {
+            const prev = state.messagesByPeer[peerId] ?? [];
+            if (prev.some((m) => m.id === msg.id || m.clientMsgId === msg.clientMsgId)) {
+              return state;
+            }
+            return {
+              messagesByPeer: {
+                ...state.messagesByPeer,
+                [peerId]: [...prev, msg],
+              },
+            };
+          });
+        } catch {
+          // ignore
+        }
+      });
+      es.addEventListener('sos_alert', (ev) => {
+        try {
+          const payload = JSON.parse((ev as MessageEvent).data) as {
+            sosEvent?: IncomingSosAlertEvent;
+          };
+          if (payload?.sosEvent) {
+            get().receiveIncomingSosAlert(payload.sosEvent);
+          }
+        } catch {
+          // ignore
+        }
+      });
+      es.addEventListener('sos_location', (ev) => {
+        try {
+          const loc = JSON.parse((ev as MessageEvent).data) as {
+            sosEventId: string;
+            latitude: number;
+            longitude: number;
+            accuracy: number | null;
+            locationStatus: 'fresh' | 'last_known';
+            locationTimestamp: number;
+          };
+          set((state) => ({
+            incomingSosAlerts: state.incomingSosAlerts.map((a) =>
+              a.id === loc.sosEventId
+                ? {
+                    ...a,
+                    latitude: loc.latitude,
+                    longitude: loc.longitude,
+                    accuracy: loc.accuracy,
+                    locationStatus: loc.locationStatus,
+                    locationTimestamp: loc.locationTimestamp,
+                    locationSharingActive: true,
+                  }
+                : a,
+            ),
+          }));
+        } catch {
+          // ignore
+        }
+      });
+      es.addEventListener('sos_ended', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            sosEventId: string;
+            status: 'ended' | 'cancelled';
+          };
+          set((state) => ({
+            incomingSosAlerts: state.incomingSosAlerts.map((a) =>
+              a.id === data.sosEventId
+                ? { ...a, status: data.status, locationSharingActive: false }
+                : a,
+            ),
+          }));
+        } catch {
+          // ignore
+        }
+      });
+      es.onerror = () => {
+        set({ streamConnected: false });
+      };
+    } catch {
+      // ignore SSE failures offline
+    }
+  },
+
+  disconnectRadarStream: (): void => {
+    if (radarEventSource) {
+      radarEventSource.close();
+      radarEventSource = null;
+    }
+    set({ streamConnected: false });
+  },
+
+  sendVerifiedConnectionRequest: async (
+    userId: string,
+    targetUserId: string,
+    displayName: string,
+  ): Promise<boolean> => {
+    const ok = await sendConnectionRequestApi(userId, targetUserId, displayName);
+    if (ok) {
+      set((state) => ({
+        verifiedUsers: state.verifiedUsers.map((u) =>
+          u.userId === targetUserId ? { ...u, connectionStatus: 'pending_outgoing' } : u,
+        ),
+      }));
+    }
+    return ok;
+  },
+
+  respondVerifiedConnection: async (
+    userId: string,
+    fromUserId: string,
+    accepted: boolean,
+  ): Promise<boolean> => {
+    const ok = await respondConnectionRequestApi(userId, fromUserId, accepted);
+    if (ok) {
+      set((state) => ({
+        verifiedUsers: state.verifiedUsers.map((u) =>
+          u.userId === fromUserId
+            ? { ...u, connectionStatus: accepted ? 'accepted' : 'none' }
+            : u,
+        ),
+      }));
+    }
+    return ok;
+  },
+
+  loadChatHistory: async (userId: string, peerId: string): Promise<void> => {
+    const msgs = await fetchRadarMessagesApi(userId, peerId);
+    set((state) => ({
+      messagesByPeer: {
+        ...state.messagesByPeer,
+        [peerId]: msgs,
+      },
+    }));
+  },
+
+  sendChatMessage: async (params) => {
+    const clientMsgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const res = await sendRadarMessageApi(params.userId, {
+      recipientId: params.recipientId,
+      text: params.text,
+      clientMsgId,
+      kind: params.kind,
+      sosEventId: params.sosEventId,
+      senderName: params.senderName,
+    });
+    if (res.ok && res.message) {
+      const saved = res.message;
+      set((state) => {
+        const prev = state.messagesByPeer[params.recipientId] ?? [];
+        if (prev.some((m) => m.clientMsgId === saved.clientMsgId)) return state;
+        return {
+          messagesByPeer: {
+            ...state.messagesByPeer,
+            [params.recipientId]: [...prev, saved],
+          },
+        };
+      });
+      return { ok: true };
+    }
+    if (res.error === 'network_error') {
+      enqueueOfflineRadarMessage({
+        recipientId: params.recipientId,
+        text: params.text,
+        clientMsgId,
+        kind: params.kind,
+        sosEventId: params.sosEventId,
+        senderName: params.senderName,
+      });
+      return { ok: false, queuedOffline: true, error: res.error };
+    }
+    return { ok: false, error: res.error };
+  },
+
+  flushOfflineMessages: async (userId: string): Promise<number> => {
+    const queued = readOfflineRadarMessageQueue();
+    if (queued.length === 0) return 0;
+    let flushed = 0;
+    for (const item of queued) {
+      const res = await sendRadarMessageApi(userId, item);
+      if (res.ok && res.message) {
+        flushed += 1;
+      }
+    }
+    if (flushed === queued.length) {
+      clearOfflineRadarMessageQueue();
+    }
+    return flushed;
+  },
+
+  blockVerifiedUser: async (userId: string, targetUserId: string): Promise<boolean> => {
+    const ok = await blockRadarUserApi(userId, targetUserId);
+    if (ok) {
+      set((state) => ({
+        blockedUserIds: [...new Set([...state.blockedUserIds, targetUserId])],
+        verifiedUsers: state.verifiedUsers.filter((u) => u.userId !== targetUserId),
+        incomingSosAlerts: state.incomingSosAlerts.filter((a) => a.senderId !== targetUserId),
+      }));
+    }
+    return ok;
+  },
+
+  reportVerifiedUser: async (
+    userId: string,
+    targetUserId: string,
+    reason: string,
+  ): Promise<boolean> => {
+    return reportRadarUserApi(userId, targetUserId, reason);
+  },
+
+  broadcastSosToNearbyUsers: async (params) => {
+    const localizedMessages: Record<string, string> = {
+      en: buildLocalizedRadarSosMessage({
+        senderName: params.senderName,
+        language: 'en',
+        locationUrl: params.locationUrl,
+        locationStatus: params.locationStatus,
+        timestamp: params.locationTimestamp ?? Date.now(),
+      }),
+      te: buildLocalizedRadarSosMessage({
+        senderName: params.senderName,
+        language: 'te',
+        locationUrl: params.locationUrl,
+        locationStatus: params.locationStatus,
+        timestamp: params.locationTimestamp ?? Date.now(),
+      }),
+      hi: buildLocalizedRadarSosMessage({
+        senderName: params.senderName,
+        language: 'hi',
+        locationUrl: params.locationUrl,
+        locationStatus: params.locationStatus,
+        timestamp: params.locationTimestamp ?? Date.now(),
+      }),
+      mr: buildLocalizedRadarSosMessage({
+        senderName: params.senderName,
+        language: 'mr',
+        locationUrl: params.locationUrl,
+        locationStatus: params.locationStatus,
+        timestamp: params.locationTimestamp ?? Date.now(),
+      }),
+    };
+
+    const res = await broadcastRadarSosApi(params.userId, {
+      sosEventId: params.sosEventId,
+      senderName: params.senderName,
+      locationStatus: params.locationStatus,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      accuracy: params.accuracy,
+      locationTimestamp: params.locationTimestamp,
+      batteryPercent: params.batteryPercent,
+      isCharging: params.isCharging,
+      message: localizedMessages[params.language] ?? localizedMessages.en,
+      localizedMessages,
+    });
+    if (res.ok) {
+      set({ activeSosBroadcastId: params.sosEventId });
+    }
+    return res;
+  },
+
+  receiveIncomingSosAlert: (alert: IncomingSosAlertEvent): void => {
+    const state = get();
+    if (state.blockedUserIds.includes(alert.senderId)) return;
+    if (state.incomingSosAlerts.some((a) => a.id === alert.id)) return;
+    set({
+      incomingSosAlerts: [alert, ...state.incomingSosAlerts].slice(0, 20),
+    });
+    if (isAndroidNativeApp()) {
+      void SurakshakNative.showEmergencyNotification({
+        sosEventId: alert.id,
+        title: 'Surakshak Emergency Alert',
+        preview: `${alert.senderName} needs immediate help. Open app to view.`,
+      }).catch(() => undefined);
+    }
+  },
+
+  acknowledgeIncomingSos: async (
+    userId: string,
+    sosEventId: string,
+    displayName: string,
+    note = 'I Can Help',
+  ): Promise<boolean> => {
+    const ok = await acknowledgeRadarSosApi(userId, sosEventId, displayName, note);
+    if (ok) {
+      set((state) => ({
+        acknowledgedSosEventIds: [...new Set([...state.acknowledgedSosEventIds, sosEventId])],
+      }));
+    }
+    return ok;
+  },
+
+  dismissIncomingSos: (sosEventId: string): void => {
+    set((state) => ({
+      dismissedSosEventIds: [...new Set([...state.dismissedSosEventIds, sosEventId])],
+    }));
+  },
+
+  updateActiveSosLocation: async (userId, loc): Promise<void> => {
+    const id = get().activeSosBroadcastId;
+    if (!id) return;
+    await updateRadarSosLocationApi(userId, id, loc);
+  },
+
+  endActiveSosBroadcast: async (userId, reason = 'ended'): Promise<void> => {
+    const id = get().activeSosBroadcastId;
+    if (!id) return;
+    await endRadarSosApi(userId, id, reason);
+    set({ activeSosBroadcastId: null });
   },
 }));

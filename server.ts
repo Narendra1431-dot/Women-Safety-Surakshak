@@ -4,6 +4,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { createRadarRouter } from './src/services/radar/radar-backend';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 
@@ -977,6 +978,13 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
       clearTimeout(timeoutId);
     }
   });
+
+  router.use(
+    '/radar',
+    createRadarRouter((req, res) =>
+      resolveAuthenticatedUserId(req, res, options?.tokenVerifier),
+    ),
+  );
 
   router.get('/release/latest', (_req: Request, res: Response) => {
     try {

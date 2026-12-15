@@ -1,4 +1,21 @@
-import { ArrowLeft, Info, Lock, MapPin, Radio, RefreshCw, ShieldCheck, Square, Users, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Ban,
+  Check,
+  Flag,
+  Info,
+  Lock,
+  MapPin,
+  MessageCircle,
+  Radio,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Square,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmergencyAlertButton } from '@/components/radar/EmergencyAlertButton';
@@ -61,6 +78,27 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
 
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [activeChatPeerId, setActiveChatPeerId] = useState<string | null>(null);
+  const [chatDraft, setChatDraft] = useState('');
+  const [chatFeedback, setChatFeedback] = useState<string | null>(null);
+
+  const discoverable = useRadarStore((s) => s.discoverable);
+  const setDiscoverable = useRadarStore((s) => s.setDiscoverable);
+  const verifiedUsers = useRadarStore((s) => s.verifiedUsers);
+  const messagesByPeer = useRadarStore((s) => s.messagesByPeer);
+  const syncPresenceAndResolve = useRadarStore((s) => s.syncPresenceAndResolve);
+  const sendVerifiedConnectionRequest = useRadarStore((s) => s.sendVerifiedConnectionRequest);
+  const respondVerifiedConnection = useRadarStore((s) => s.respondVerifiedConnection);
+  const loadChatHistory = useRadarStore((s) => s.loadChatHistory);
+  const sendChatMessage = useRadarStore((s) => s.sendChatMessage);
+  const blockVerifiedUser = useRadarStore((s) => s.blockVerifiedUser);
+  const reportVerifiedUser = useRadarStore((s) => s.reportVerifiedUser);
+
+  const currentUserId = user?.userId ?? 'guest_user';
+  const currentDisplayName = user?.name || 'Surakshak User';
+  const genericBluetoothDevices = participants.filter(
+    (p) => p.deviceCategory === 'normal_bluetooth',
+  );
 
   useEffect(() => {
     void initializeRadar();
@@ -73,6 +111,36 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
       window.removeEventListener('offline', handleOffline);
     };
   }, [initializeRadar, setInternetConnected]);
+
+  useEffect(() => {
+    if (scanState !== 'scanning' || !internetConnected) return;
+    void syncPresenceAndResolve({
+      userId: currentUserId,
+      displayName: currentDisplayName,
+      latitude: currentLocation?.latitude ?? null,
+      longitude: currentLocation?.longitude ?? null,
+      accuracy: currentLocation?.accuracy ?? null,
+    });
+    const interval = window.setInterval(() => {
+      void syncPresenceAndResolve({
+        userId: currentUserId,
+        displayName: currentDisplayName,
+        latitude: currentLocation?.latitude ?? null,
+        longitude: currentLocation?.longitude ?? null,
+        accuracy: currentLocation?.accuracy ?? null,
+      });
+    }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [
+    currentDisplayName,
+    currentLocation?.accuracy,
+    currentLocation?.latitude,
+    currentLocation?.longitude,
+    currentUserId,
+    internetConnected,
+    scanState,
+    syncPresenceAndResolve,
+  ]);
 
   const handleRefreshGps = async (): Promise<void> => {
     setGpsStatus('acquiring');
@@ -272,6 +340,239 @@ export function RadarScreen({ onBack }: RadarScreenProps): React.JSX.Element {
             ID
           </button>
         </div>
+      </div>
+
+      {/* SECTION A: NEARBY SURAKSHAK USERS */}
+      <div
+        data-testid="nearby-surakshak-users-section"
+        className="rounded-3xl border border-shakti-purple/25 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-ink dark:text-off-white">
+              <UserCheck className="h-4 w-4 text-shakti-purple" />
+              {t('radarComm.nearbySurakshakUsers', 'Nearby Surakshak Users')} ({verifiedUsers.length})
+            </h2>
+            <p className="text-[11px] text-stone dark:text-dark-text-secondary">
+              {t('radarComm.verifiedIdentityDesc', 'Authenticated Surakshak accounts via BLE & backend')}
+            </p>
+          </div>
+          <label className="flex items-center gap-1.5 text-[11px] font-semibold text-ink dark:text-off-white cursor-pointer">
+            <input
+              type="checkbox"
+              checked={discoverable}
+              onChange={(e) => setDiscoverable(e.target.checked)}
+              className="h-4 w-4 accent-shakti-purple"
+            />
+            {t('radarComm.discoverable', 'Discoverable')}
+          </label>
+        </div>
+
+        {verifiedUsers.length === 0 ? (
+          <p className="mt-3 rounded-2xl bg-off-white p-3 text-xs text-stone dark:bg-near-black dark:text-dark-text-secondary">
+            {t('radarComm.noSurakshakUsers', 'No verified nearby Surakshak users discovered yet.')}
+          </p>
+        ) : (
+          <div className="mt-3 space-y-2.5">
+            {verifiedUsers.map((peer) => (
+              <div
+                key={peer.userId}
+                data-testid={`surakshak-user-${peer.userId}`}
+                className="rounded-2xl border border-stone/15 bg-off-white p-3 dark:border-dark-border dark:bg-near-black"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-bold text-ink dark:text-off-white">
+                        {peer.displayName}
+                      </span>
+                      <span className="rounded-md bg-forest-green/15 px-1.5 py-0.5 text-[10px] font-bold text-forest-green">
+                        {peer.discoveryMethod.toUpperCase()}
+                      </span>
+                      <span className="rounded-md bg-shakti-purple/10 px-1.5 py-0.5 text-[10px] font-semibold text-shakti-purple">
+                        {peer.online ? t('radarComm.online', 'Online') : t('radarComm.offline', 'Offline')}
+                      </span>
+                    </div>
+                    {peer.approxMeters !== null && (
+                      <p className="mt-0.5 text-[11px] text-stone dark:text-dark-text-secondary">
+                        ~{peer.approxMeters} m
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={t('radarComm.block', 'Block')}
+                      onClick={() => void blockVerifiedUser(currentUserId, peer.userId)}
+                      className="rounded-lg p-1.5 text-stone hover:bg-error-red/10 hover:text-error-red cursor-pointer"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('radarComm.report', 'Report')}
+                      onClick={() => void reportVerifiedUser(currentUserId, peer.userId, 'user_report')}
+                      className="rounded-lg p-1.5 text-stone hover:bg-amber-500/10 hover:text-amber-600 cursor-pointer"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {peer.connectionStatus === 'none' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendVerifiedConnectionRequest(
+                          currentUserId,
+                          peer.userId,
+                          currentDisplayName,
+                        )
+                      }
+                      className="rounded-xl bg-shakti-purple px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                    >
+                      {t('radarComm.connect', 'Connect')}
+                    </button>
+                  )}
+                  {peer.connectionStatus === 'pending_outgoing' && (
+                    <span className="rounded-xl bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                      {t('radar.connectionPending', 'Pending')}
+                    </span>
+                  )}
+                  {peer.connectionStatus === 'pending_incoming' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void respondVerifiedConnection(currentUserId, peer.userId, true)
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl bg-forest-green px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {t('radar.acceptConnection', 'Accept')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void respondVerifiedConnection(currentUserId, peer.userId, false)
+                        }
+                        className="rounded-xl border border-stone/20 px-3 py-1.5 text-xs font-semibold text-stone cursor-pointer"
+                      >
+                        {t('radar.declineConnection', 'Decline')}
+                      </button>
+                    </>
+                  )}
+                  {peer.connectionStatus === 'accepted' && (
+                    <>
+                      <span className="rounded-xl bg-forest-green/15 px-2.5 py-1.5 text-xs font-bold text-forest-green">
+                        {t('radarComm.connected', 'Connected')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveChatPeerId(peer.userId);
+                          void loadChatHistory(currentUserId, peer.userId);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-shakti-purple px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {t('radarComm.sendMessage', 'Send Message')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {activeChatPeerId && (
+          <div
+            data-testid="radar-chat-drawer"
+            className="mt-3 rounded-2xl border border-shakti-purple/30 bg-off-white p-3 dark:bg-near-black"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-ink dark:text-off-white">
+                {verifiedUsers.find((u) => u.userId === activeChatPeerId)?.displayName ?? activeChatPeerId}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveChatPeerId(null)}
+                className="text-xs font-semibold text-stone cursor-pointer"
+              >
+                {t('common.close')}
+              </button>
+            </div>
+            <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl bg-white p-2 dark:bg-charcoal">
+              {(messagesByPeer[activeChatPeerId] ?? []).map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs ${
+                    m.senderId === currentUserId
+                      ? 'ml-6 bg-shakti-purple/15 text-ink dark:text-off-white'
+                      : 'mr-6 bg-stone/10 text-ink dark:text-off-white'
+                  }`}
+                >
+                  <p>{m.text}</p>
+                  <span className="text-[10px] text-stone dark:text-dark-text-secondary">
+                    {new Date(m.createdAt).toLocaleTimeString()} •{' '}
+                    {m.status === 'delivered'
+                      ? t('radarComm.messageDelivered', 'Message Delivered')
+                      : t('radarComm.messageSent', 'Message Sent')}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder={t('radarComm.sendMessage', 'Send Message')}
+                className="flex-1 rounded-xl border border-stone/20 bg-white px-3 py-1.5 text-xs dark:border-dark-border dark:bg-charcoal dark:text-off-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const text = chatDraft.trim();
+                  if (!text) return;
+                  setChatDraft('');
+                  void sendChatMessage({
+                    userId: currentUserId,
+                    senderName: currentDisplayName,
+                    recipientId: activeChatPeerId,
+                    text,
+                  }).then((res) => {
+                    if (res.queuedOffline) {
+                      setChatFeedback(t('radarComm.offline', 'Offline'));
+                    } else if (res.error) {
+                      setChatFeedback(res.error);
+                    } else {
+                      setChatFeedback(null);
+                    }
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-shakti-purple px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {chatFeedback && <p className="mt-1 text-[11px] text-amber-600">{chatFeedback}</p>}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION B: OTHER BLUETOOTH DEVICES */}
+      <div
+        data-testid="other-bluetooth-devices-section"
+        className="rounded-3xl border border-stone/15 bg-white p-4 dark:border-dark-border dark:bg-charcoal"
+      >
+        <h2 className="text-xs font-extrabold uppercase tracking-wider text-stone dark:text-dark-text-secondary">
+          {t('radarComm.otherBluetoothDevices', 'Other Bluetooth Devices')} ({genericBluetoothDevices.length})
+        </h2>
+        <p className="mt-1 text-[11px] text-stone dark:text-dark-text-secondary">
+          {t('radarComm.genericBtNotice', 'Generic BLE devices are anonymized and never treated as Surakshak users.')}
+        </p>
       </div>
 
       {/* BOTTOM CONTROLS */}

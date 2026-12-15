@@ -8,6 +8,7 @@ import {
 } from '@/components/features/emergency/FakeCallOverlays';
 import { AutomationPopupStack } from '@/components/features/notifications/AutomationPopupStack';
 import { SOSCountdownOverlay } from '@/components/features/sos/SOSCountdownOverlay';
+import { EmergencyAlertPopup } from '@/components/radar/EmergencyAlertPopup';
 import { CalculatorDisguiseScreen } from '@/components/screens/CalculatorDisguiseScreen';
 import { CommunityScreen, InfoHubScreen } from '@/components/screens/CommunityAndInfoScreens';
 import { CloudSyncScreen } from '@/components/screens/CloudSyncScreen';
@@ -54,6 +55,7 @@ import { useAutomationStore } from '@/stores/automation.store';
 import { useBatteryStore } from '@/stores/battery.store';
 import { useDisguiseStore } from '@/stores/disguise.store';
 import { useLocationStore } from '@/stores/location.store';
+import { useRadarStore } from '@/stores/radar.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useSafetySettingsStore } from '@/stores/safety-settings.store';
 import {
@@ -94,6 +96,9 @@ export default function App(): React.JSX.Element {
   const sosCountdown = useSOSStore((s) => s.countdown);
   const isSirenActive = useSOSStore((s) => s.isSirenActive);
   const setSosActive = useSOSStore((s) => s.setActive);
+  const incomingSosAlerts = useRadarStore((s) => s.incomingSosAlerts);
+  const dismissedSosEventIds = useRadarStore((s) => s.dismissedSosEventIds);
+  const acknowledgedSosEventIds = useRadarStore((s) => s.acknowledgedSosEventIds);
   const registerTriggerTap = useSOSStore((s) => s.registerTriggerTap);
   const resetTriggerCount = useSOSStore((s) => s.resetTriggerCount);
   const executeDialerHandoffOnce = useSOSStore((s) => s.executeDialerHandoffOnce);
@@ -510,9 +515,14 @@ export default function App(): React.JSX.Element {
     const userId = womenSafetyUser?.userId ?? 'guest_user';
     const handleOnline = (): void => {
       void syncPendingIncidents(userId);
+      void useRadarStore.getState().flushOfflineMessages(userId);
     };
+    useRadarStore.getState().connectRadarStream(userId);
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      useRadarStore.getState().disconnectRadarStream();
+    };
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
   // Central Automation Engine: Unsafe Zone proximity & GPS status monitoring
@@ -703,9 +713,14 @@ export default function App(): React.JSX.Element {
     const userId = womenSafetyUser?.userId ?? 'guest_user';
     const handleOnline = (): void => {
       void syncPendingIncidents(userId);
+      void useRadarStore.getState().flushOfflineMessages(userId);
     };
+    useRadarStore.getState().connectRadarStream(userId);
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      useRadarStore.getState().disconnectRadarStream();
+    };
   }, [syncPendingIncidents, womenSafetyUser?.userId]);
 
   useEffect(() => {
@@ -978,6 +993,22 @@ export default function App(): React.JSX.Element {
     });
 
     const userId = womenSafetyUser?.userId ?? 'guest_user';
+    // Channel A: Non-blocking in-app emergency alert + SSE popup + push to eligible nearby/connected Surakshak users
+    void useRadarStore.getState().broadcastSosToNearbyUsers({
+      userId,
+      senderName: womenSafetyUser?.name || 'SURAKSHAK User',
+      sosEventId: incidentId,
+      language: (i18n.language as Language) || 'en',
+      locationUrl: locUrl,
+      locationStatus: resolvedLocationStatus,
+      latitude: resolvedLoc?.latitude ?? null,
+      longitude: resolvedLoc?.longitude ?? null,
+      accuracy: resolvedLoc?.accuracy ?? null,
+      locationTimestamp: resolvedLoc?.timestamp ?? null,
+      batteryPercent: telemetry.batteryPercent,
+      isCharging: telemetry.isCharging,
+    });
+
     if (typeof fetch !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void fetch('/api/sos/events', {
         method: 'POST',
@@ -1022,6 +1053,9 @@ export default function App(): React.JSX.Element {
 
   const handleCancelSos = useCallback(() => {
     const method = useSOSStore.getState().triggerMethod ?? 'button';
+    void useRadarStore
+      .getState()
+      .endActiveSosBroadcast(womenSafetyUser?.userId ?? 'guest_user', 'cancelled');
     const locUrl = currentLocation
       ? getLocationUrl(currentLocation.latitude, currentLocation.longitude)
       : 'GPS location unavailable';
@@ -1279,6 +1313,43 @@ export default function App(): React.JSX.Element {
       />
 
       <SOSCountdownOverlay onCancel={handleCancelSos} onSendNow={dispatchSOS} />
+
+      <EmergencyAlertPopup
+        alert={
+          incomingSosAlerts.find(
+            (a) => a.status === 'active' && !dismissedSosEventIds.includes(a.id),
+          ) ?? null
+        }
+        acknowledgedByMe={Boolean(
+          (() => {
+            const first = incomingSosAlerts.find(
+              (a) => a.status === 'active' && !dismissedSosEventIds.includes(a.id),
+            );
+            return first && acknowledgedSosEventIds.includes(first.id);
+          })(),
+        )}
+        onViewLocation={(alert) => {
+          if (alert.latitude !== null && alert.longitude !== null) {
+            window.open(
+              `https://maps.google.com/?q=${alert.latitude},${alert.longitude}`,
+              '_blank',
+              'noopener,noreferrer',
+            );
+          }
+          navigateTo('map');
+        }}
+        onSendMessage={() => navigateTo('radar')}
+        onAcknowledge={(alert) => {
+          void useRadarStore
+            .getState()
+            .acknowledgeIncomingSos(
+              womenSafetyUser?.userId ?? 'guest_user',
+              alert.id,
+              womenSafetyUser?.name || 'Surakshak Helper',
+            );
+        }}
+        onDismiss={(sosEventId) => useRadarStore.getState().dismissIncomingSos(sosEventId)}
+      />
 
       <CheckInReminderModal
         onSafe={() => {
