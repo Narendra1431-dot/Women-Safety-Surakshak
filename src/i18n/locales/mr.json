@@ -786,6 +786,7 @@
     "batteryProfile_battery_saver": "बॅटरी सेव्हर (16%–30%)",
     "batteryProfile_critical_battery_saver": "गंभीर सेव्हर (1%–15%)",
     "batteryProfile_emergency_priority": "आणीबाणी प्राधान्य (SOS सक्रिय)",
+    "sosTelemetryPrivacyNote": "SOS अलर्टमध्ये फक्त तुमचे GPS स्थान, बॅटरी पातळी, चार्जिंग/आरोग्य स्थिती (उपलब्ध असल्यास), डिव्हाइस मॉडेल आणि रँडम Surakshak ID समाविष्ट असते — IMEI, IMSI, SIM सिरीयल, MAC पत्ता किंवा Advertising ID कधीही पाठवले जात नाहीत.",
     "pairBlePeer": "सुरक्षक BLE डिव्हाइस पेअर करा",
     "connectPeer": "कनेक्ट करा",
     "sendMsgLocation": "संदेश + लोकेशन पाठवा",

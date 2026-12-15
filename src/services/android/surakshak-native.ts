@@ -20,6 +20,26 @@ export interface NativeMotionPayload {
   timestamp: number;
 }
 
+export type NativeBatteryHealth =
+  | 'GOOD'
+  | 'OVERHEAT'
+  | 'DEAD'
+  | 'OVER_VOLTAGE'
+  | 'COLD'
+  | 'UNSPECIFIED_FAILURE'
+  | 'UNAVAILABLE';
+
+export interface NativeBatteryStatusPayload {
+  supported: boolean;
+  levelPercent: number | null;
+  isCharging: boolean;
+  isPowerSaveMode: boolean;
+  batteryHealth?: NativeBatteryHealth | null;
+  temperatureCelsius?: number | null;
+  deviceManufacturer?: string | null;
+  deviceModel?: string | null;
+}
+
 export interface SurakshakNativePluginInterface {
   moveTaskToBack(): Promise<{ moved: boolean }>;
   getTelephonyPermissionStatus(): Promise<{
@@ -173,12 +193,7 @@ export interface SurakshakNativePluginInterface {
     locationPermissionGranted?: boolean;
     locationServicesEnabled?: boolean;
   }>;
-  getBatteryStatus(): Promise<{
-    supported: boolean;
-    levelPercent: number | null;
-    isCharging: boolean;
-    isPowerSaveMode: boolean;
-  }>;
+  getBatteryStatus(): Promise<NativeBatteryStatusPayload>;
   requestBluetoothPermission(): Promise<{ granted: boolean }>;
   startBleRadarScan(options?: {
     scanMode?: 'low_latency' | 'balanced' | 'low_power';
@@ -258,12 +273,7 @@ export interface SurakshakNativePluginInterface {
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBatteryStateChanged',
-    listenerFunc: (data: {
-      supported: boolean;
-      levelPercent: number | null;
-      isCharging: boolean;
-      isPowerSaveMode: boolean;
-    }) => void,
+    listenerFunc: (data: NativeBatteryStatusPayload) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBluetoothStateChanged',

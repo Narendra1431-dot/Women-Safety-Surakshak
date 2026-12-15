@@ -195,19 +195,26 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
 
         val batReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                val (level, charging, powerSave) = readBatteryState(intent)
-                if (level == lastBatteryLevel && charging == lastBatteryCharging && powerSave == lastPowerSaveMode) {
+                val snap = readBatteryState(intent)
+                if (snap.levelPercent == lastBatteryLevel &&
+                    snap.isCharging == lastBatteryCharging &&
+                    snap.isPowerSaveMode == lastPowerSaveMode
+                ) {
                     return
                 }
-                lastBatteryLevel = level
-                lastBatteryCharging = charging
-                lastPowerSaveMode = powerSave
+                lastBatteryLevel = snap.levelPercent
+                lastBatteryCharging = snap.isCharging
+                lastPowerSaveMode = snap.isPowerSaveMode
                 notifyListeners(
                     "onBatteryStateChanged",
                     JSObject()
-                        .put("levelPercent", level ?: org.json.JSONObject.NULL)
-                        .put("isCharging", charging)
-                        .put("isPowerSaveMode", powerSave)
+                        .put("levelPercent", snap.levelPercent ?: org.json.JSONObject.NULL)
+                        .put("isCharging", snap.isCharging)
+                        .put("isPowerSaveMode", snap.isPowerSaveMode)
+                        .put("batteryHealth", snap.batteryHealth)
+                        .put("temperatureCelsius", snap.temperatureCelsius ?: org.json.JSONObject.NULL)
+                        .put("deviceManufacturer", snap.deviceManufacturer)
+                        .put("deviceModel", snap.deviceModel)
                         .put("supported", true)
                 )
             }
@@ -221,7 +228,29 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {}
     }
 
-    private fun readBatteryState(batteryIntent: Intent? = null): Triple<Int?, Boolean, Boolean> {
+    private data class BatterySnapshot(
+        val levelPercent: Int?,
+        val isCharging: Boolean,
+        val isPowerSaveMode: Boolean,
+        val batteryHealth: String,
+        val temperatureCelsius: Double?,
+        val deviceManufacturer: String,
+        val deviceModel: String
+    )
+
+    private fun mapBatteryHealth(health: Int): String {
+        return when (health) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "GOOD"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "OVERHEAT"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "DEAD"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "OVER_VOLTAGE"
+            BatteryManager.BATTERY_HEALTH_COLD -> "COLD"
+            BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "UNSPECIFIED_FAILURE"
+            else -> "UNAVAILABLE"
+        }
+    }
+
+    private fun readBatteryState(batteryIntent: Intent? = null): BatterySnapshot {
         val intent = batteryIntent ?: try {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         } catch (_: Exception) { null }
@@ -239,18 +268,34 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             status == BatteryManager.BATTERY_STATUS_FULL
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isPowerSaveMode = pm?.isPowerSaveMode ?: false
-        return Triple(levelPercent, isCharging, isPowerSaveMode)
+        val rawHealth = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+            ?: BatteryManager.BATTERY_HEALTH_UNKNOWN
+        val rawTemp = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        val tempC = if (rawTemp > 0) rawTemp / 10.0 else null
+        return BatterySnapshot(
+            levelPercent = levelPercent,
+            isCharging = isCharging,
+            isPowerSaveMode = isPowerSaveMode,
+            batteryHealth = mapBatteryHealth(rawHealth),
+            temperatureCelsius = tempC,
+            deviceManufacturer = android.os.Build.MANUFACTURER ?: "",
+            deviceModel = android.os.Build.MODEL ?: ""
+        )
     }
 
     @PluginMethod
     fun getBatteryStatus(call: PluginCall) {
-        val (level, charging, powerSave) = readBatteryState(null)
+        val snap = readBatteryState(null)
         call.resolve(
             JSObject()
                 .put("supported", true)
-                .put("levelPercent", level ?: org.json.JSONObject.NULL)
-                .put("isCharging", charging)
-                .put("isPowerSaveMode", powerSave)
+                .put("levelPercent", snap.levelPercent ?: org.json.JSONObject.NULL)
+                .put("isCharging", snap.isCharging)
+                .put("isPowerSaveMode", snap.isPowerSaveMode)
+                .put("batteryHealth", snap.batteryHealth)
+                .put("temperatureCelsius", snap.temperatureCelsius ?: org.json.JSONObject.NULL)
+                .put("deviceManufacturer", snap.deviceManufacturer)
+                .put("deviceModel", snap.deviceModel)
         )
     }
 

@@ -786,6 +786,7 @@
     "batteryProfile_battery_saver": "Battery Saver (16%–30%)",
     "batteryProfile_critical_battery_saver": "Critical Saver (1%–15%)",
     "batteryProfile_emergency_priority": "Emergency Priority (SOS Active)",
+    "sosTelemetryPrivacyNote": "SOS alerts include only your GPS location, battery level, charging/health status (when available), device model, and a random Surakshak ID — never IMEI, IMSI, SIM serial, MAC address, or Advertising ID.",
     "pairBlePeer": "Pair Women Safety BLE Peer",
     "connectPeer": "Connect",
     "sendMsgLocation": "Send Msg + Location",

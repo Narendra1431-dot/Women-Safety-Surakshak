@@ -786,6 +786,7 @@
     "batteryProfile_battery_saver": "బ్యాటరీ సేవర్ (16%–30%)",
     "batteryProfile_critical_battery_saver": "క్లిష్ట సేవర్ (1%–15%)",
     "batteryProfile_emergency_priority": "అత్యవసర ప్రాధాన్యత (SOS యాక్టివ్)",
+    "sosTelemetryPrivacyNote": "SOS అలర్ట్‌లలో మీ GPS స్థానం, బ్యాటరీ శాతం, ఛార్జింగ్/ఆరోగ్య స్థితి (అందుబాటులో ఉన్నప్పుడు), పరికర మోడల్ మరియు యాదృచ్ఛిక Surakshak ID మాత్రమే ఉంటాయి — IMEI, IMSI, SIM సీరియల్, MAC చిరునామా లేదా Advertising ID ఎప్పుడూ పంపబడవు.",
     "pairBlePeer": "సురక్షక్ BLE పరికరాన్ని జత చేయండి",
     "connectPeer": "కనెక్ట్ చేయండి",
     "sendMsgLocation": "సందేశం + లొకేషన్ పంపండి",

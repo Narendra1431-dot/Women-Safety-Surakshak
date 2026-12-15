@@ -1,5 +1,5 @@
 import { SMS_SEGMENT_LIMITS } from '@/constants/config';
-import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import { isAndroidNativeApp, type NativeBatteryHealth, SurakshakNative } from '@/services/android/surakshak-native';
 import type { Language } from '@/types/user.types';
 
 interface SOSTemplateInput {
@@ -271,6 +271,284 @@ export function interpolateSOSTemplate(
     .replace(/\{name\}/gi, () => variables.name)
     .replace(/\{location\}/gi, () => variables.locationUrl)
     .replace(/\{battery\}/gi, () => batteryStr);
+}
+
+export type SOSLocationStatus = 'fresh' | 'last_known' | 'unavailable';
+
+export interface EnhancedSOSMessageInput {
+  name: string;
+  language: Language;
+  incidentId: string;
+  locationUrl?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  accuracyMeters?: number | null;
+  locationTimestamp?: number | null;
+  locationStatus: SOSLocationStatus;
+  batteryPercent?: number | null;
+  isCharging?: boolean | null;
+  batteryHealth?: NativeBatteryHealth | null;
+  deviceManufacturer?: string | null;
+  deviceModel?: string | null;
+  installationId?: string | null;
+  customTemplate?: string | null;
+}
+
+interface EnhancedSOSLabels {
+  header: string;
+  helpPrompt: (name: string) => string;
+  location: string;
+  coordinates: string;
+  locationStatus: string;
+  statusFresh: string;
+  statusLastKnown: string;
+  statusUnavailable: string;
+  time: string;
+  accuracy: string;
+  battery: string;
+  charging: string;
+  yes: string;
+  no: string;
+  batteryHealth: string;
+  healthGood: string;
+  healthOverheat: string;
+  healthDead: string;
+  healthOverVoltage: string;
+  healthCold: string;
+  healthFailure: string;
+  unavailable: string;
+  device: string;
+  surakshakId: string;
+  incidentId: string;
+  footer: string;
+}
+
+const ENHANCED_SOS_LABELS: Record<Language, EnhancedSOSLabels> = {
+  en: {
+    header: 'SURAKSHAK EMERGENCY SOS',
+    helpPrompt: (name) => `${name} needs immediate help!`,
+    location: 'Location',
+    coordinates: 'Coordinates',
+    locationStatus: 'Location Status',
+    statusFresh: 'Fresh GPS',
+    statusLastKnown: 'Last Known',
+    statusUnavailable: 'Unavailable',
+    time: 'Time',
+    accuracy: 'GPS Accuracy',
+    battery: 'Battery',
+    charging: 'Charging',
+    yes: 'Yes',
+    no: 'No',
+    batteryHealth: 'Battery Health',
+    healthGood: 'Good',
+    healthOverheat: 'Overheat',
+    healthDead: 'Dead',
+    healthOverVoltage: 'Over Voltage',
+    healthCold: 'Cold',
+    healthFailure: 'Failure',
+    unavailable: 'Unavailable',
+    device: 'Device',
+    surakshakId: 'Surakshak ID',
+    incidentId: 'Incident ID',
+    footer: 'Please contact me immediately and arrange help.',
+  },
+  te: {
+    header: 'SURAKSHAK అత్యవసర SOS',
+    helpPrompt: (name) => `${name} కు తక్షణ సహాయం అవసరం!`,
+    location: 'స్థానం',
+    coordinates: 'అక్షాంశ రేఖాంశాలు',
+    locationStatus: 'స్థాన స్థితి',
+    statusFresh: 'తాజా GPS',
+    statusLastKnown: 'చివరిగా తెలిసినది',
+    statusUnavailable: 'అందుబాటులో లేదు',
+    time: 'సమయం',
+    accuracy: 'GPS ఖచ్చితత్వం',
+    battery: 'బ్యాటరీ',
+    charging: 'ఛార్జింగ్',
+    yes: 'అవును',
+    no: 'కాదు',
+    batteryHealth: 'బ్యాటరీ ఆరోగ్యం',
+    healthGood: 'మంచిది',
+    healthOverheat: 'అధిక వేడి',
+    healthDead: 'పాడైంది',
+    healthOverVoltage: 'అధిక వోల్టేజ్',
+    healthCold: 'చల్లగా ఉంది',
+    healthFailure: 'లోపం',
+    unavailable: 'అందుబాటులో లేదు',
+    device: 'పరికరం',
+    surakshakId: 'Surakshak ID',
+    incidentId: 'సంఘటన ID',
+    footer: 'దయచేసి వెంటనే సంప్రదించి సహాయం ఏర్పాటు చేయండి.',
+  },
+  hi: {
+    header: 'SURAKSHAK आपातकालीन SOS',
+    helpPrompt: (name) => `${name} को तुरंत मदद चाहिए!`,
+    location: 'स्थान',
+    coordinates: 'निर्देशांक',
+    locationStatus: 'स्थान स्थिति',
+    statusFresh: 'ताज़ा GPS',
+    statusLastKnown: 'अंतिम ज्ञात',
+    statusUnavailable: 'उपलब्ध नहीं',
+    time: 'समय',
+    accuracy: 'GPS सटीकता',
+    battery: 'बैटरी',
+    charging: 'चार्जिंग',
+    yes: 'हाँ',
+    no: 'नहीं',
+    batteryHealth: 'बैटरी स्वास्थ्य',
+    healthGood: 'अच्छा',
+    healthOverheat: 'अधिक गर्म',
+    healthDead: 'खराब',
+    healthOverVoltage: 'अधिक वोल्टेज',
+    healthCold: 'ठंडा',
+    healthFailure: 'विफलता',
+    unavailable: 'उपलब्ध नहीं',
+    device: 'डिवाइस',
+    surakshakId: 'Surakshak ID',
+    incidentId: 'घटना ID',
+    footer: 'कृपया तुरंत संपर्क करें और मदद की व्यवस्था करें।',
+  },
+  mr: {
+    header: 'SURAKSHAK आणीबाणी SOS',
+    helpPrompt: (name) => `${name} ला तात्काळ मदत हवी आहे!`,
+    location: 'स्थान',
+    coordinates: 'निर्देशांक',
+    locationStatus: 'स्थान स्थिती',
+    statusFresh: 'ताजे GPS',
+    statusLastKnown: 'शेवटचे ज्ञात',
+    statusUnavailable: 'उपलब्ध नाही',
+    time: 'वेळ',
+    accuracy: 'GPS अचूकता',
+    battery: 'बॅटरी',
+    charging: 'चार्जिंग',
+    yes: 'होय',
+    no: 'नाही',
+    batteryHealth: 'बॅटरी आरोग्य',
+    healthGood: 'चांगले',
+    healthOverheat: 'अती गरम',
+    healthDead: 'निकामी',
+    healthOverVoltage: 'अतिरिक्त व्होल्टेज',
+    healthCold: 'थंड',
+    healthFailure: 'दोष',
+    unavailable: 'उपलब्ध नाही',
+    device: 'डिव्हाइस',
+    surakshakId: 'Surakshak ID',
+    incidentId: 'घटना ID',
+    footer: 'कृपया तात्काळ संपर्क साधा आणि मदतीची व्यवस्था करा.',
+  },
+};
+
+function formatBatteryHealthLabel(
+  health: NativeBatteryHealth | null | undefined,
+  labels: EnhancedSOSLabels,
+): string {
+  switch (health) {
+    case 'GOOD':
+      return labels.healthGood;
+    case 'OVERHEAT':
+      return labels.healthOverheat;
+    case 'DEAD':
+      return labels.healthDead;
+    case 'OVER_VOLTAGE':
+      return labels.healthOverVoltage;
+    case 'COLD':
+      return labels.healthCold;
+    case 'UNSPECIFIED_FAILURE':
+      return labels.healthFailure;
+    default:
+      return labels.unavailable;
+  }
+}
+
+export function buildEnhancedSOSMessage(input: EnhancedSOSMessageInput): string {
+  const lang: Language = ENHANCED_SOS_LABELS[input.language] ? input.language : 'en';
+  const labels = ENHANCED_SOS_LABELS[lang];
+  const hasCoords =
+    typeof input.latitude === 'number' &&
+    Number.isFinite(input.latitude) &&
+    typeof input.longitude === 'number' &&
+    Number.isFinite(input.longitude);
+
+  const locationValue =
+    hasCoords && input.locationUrl
+      ? input.locationUrl
+      : labels.statusUnavailable;
+
+  const statusLabel =
+    input.locationStatus === 'fresh'
+      ? labels.statusFresh
+      : input.locationStatus === 'last_known'
+        ? labels.statusLastKnown
+        : labels.statusUnavailable;
+
+  const formattedTime = new Date(
+    typeof input.locationTimestamp === 'number' && Number.isFinite(input.locationTimestamp)
+      ? input.locationTimestamp
+      : Date.now(),
+  ).toLocaleString('en-IN');
+
+  const lines: string[] = [];
+
+  if (typeof input.customTemplate === 'string' && input.customTemplate.trim().length > 0) {
+    const trimmed = input.customTemplate.trim();
+    const interpolated = interpolateSOSTemplate(trimmed, {
+      name: input.name,
+      locationUrl: locationValue,
+      battery: input.batteryPercent,
+    }).replace(/\{time\}/gi, () => formattedTime);
+    lines.push(interpolated);
+    if (!/\{location\}/i.test(trimmed)) {
+      lines.push(`${labels.location}: ${locationValue}`);
+    }
+  } else {
+    lines.push(labels.header);
+    lines.push(labels.helpPrompt(input.name));
+    lines.push(`${labels.location}: ${locationValue}`);
+  }
+
+  lines.push(
+    `${labels.coordinates}: ${
+      hasCoords
+        ? `Latitude: ${input.latitude!.toFixed(6)}, Longitude: ${input.longitude!.toFixed(6)}`
+        : labels.statusUnavailable
+    }`,
+  );
+  lines.push(`${labels.locationStatus}: ${statusLabel}`);
+  lines.push(`${labels.time}: ${formattedTime}`);
+
+  if (typeof input.accuracyMeters === 'number' && Number.isFinite(input.accuracyMeters)) {
+    lines.push(`${labels.accuracy}: ±${Math.round(input.accuracyMeters)}m`);
+  }
+
+  const hasBattery =
+    typeof input.batteryPercent === 'number' && Number.isFinite(input.batteryPercent);
+  lines.push(
+    `${labels.battery}: ${hasBattery ? `${Math.round(input.batteryPercent!)}%` : labels.unavailable}`,
+  );
+
+  if (typeof input.isCharging === 'boolean') {
+    lines.push(`${labels.charging}: ${input.isCharging ? labels.yes : labels.no}`);
+  }
+
+  lines.push(`${labels.batteryHealth}: ${formatBatteryHealthLabel(input.batteryHealth, labels)}`);
+
+  const deviceParts = [input.deviceManufacturer, input.deviceModel]
+    .map((p) => (typeof p === 'string' ? p.trim() : ''))
+    .filter((p) => p.length > 0);
+  if (deviceParts.length > 0) {
+    lines.push(`${labels.device}: ${deviceParts.join(' ')}`);
+  }
+
+  if (input.installationId && input.installationId.trim().length > 0) {
+    lines.push(`${labels.surakshakId}: ${input.installationId.trim()}`);
+  }
+
+  lines.push(`${labels.incidentId}: ${input.incidentId}`);
+  if (!input.customTemplate?.trim()) {
+    lines.push(labels.footer);
+  }
+
+  return lines.join('\n');
 }
 
 export function buildSOSMessage(

@@ -249,6 +249,16 @@ export function SafetySettingsScreen({
         </span>
       </div>
 
+      <p
+        data-testid="sos-telemetry-privacy-note"
+        className="rounded-xl border border-stone/15 bg-off-white/70 px-3.5 py-2.5 text-[11px] leading-relaxed text-stone dark:border-dark-border dark:bg-near-black/60 dark:text-dark-text-secondary"
+      >
+        {t(
+          'ui.sosTelemetryPrivacyNote',
+          'SOS alerts include only your GPS location, battery level, charging/health status (when available), device model, and a random Surakshak ID — never IMEI, IMSI, SIM serial, MAC address, or Advertising ID.',
+        )}
+      </p>
+
       {/* Quick Links to Diagnostics & Cloud Sync */}
       <div className="grid grid-cols-2 gap-2.5">
         <button

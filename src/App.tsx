@@ -46,6 +46,7 @@ import { startWalkingMonitor } from '@/services/motion/walking.detector';
 import { voiceNotificationService } from '@/services/notifications/voice-notification.service';
 import { sirenService } from '@/services/siren.service';
 import { sosAudioSuppressor } from '@/services/sos/sos-audio-suppressor';
+import { collectSosTelemetryNonBlocking } from '@/services/sos/sos-telemetry';
 import { useAlertHistoryStore } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAutomationStore } from '@/stores/automation.store';
@@ -68,7 +69,12 @@ import {
   maskPhone,
   validateEmergencyDialTarget,
 } from '@/utils/phone.utils';
-import { buildSOSMessage, buildSmsComposerUrl, openSmsComposer } from '@/utils/sms.utils';
+import {
+  buildEnhancedSOSMessage,
+  buildSmsComposerUrl,
+  openSmsComposer,
+  type SOSLocationStatus,
+} from '@/utils/sms.utils';
 
 export default function App(): React.JSX.Element {
   const { t, i18n } = useTranslation();
@@ -704,11 +710,6 @@ export default function App(): React.JSX.Element {
     }).then((h) => {
       removeFn = () => h.remove();
     });
-    if (isAndroidNativeApp()) {
-      void SurakshakNative.addListener('onSmsDeliveryStatus', (ev) => {
-        useSOSStore.getState().updateSmsRecipientStatus(ev.incidentId, ev.phone, ev.status);
-      });
-    }
 
     return () => {
       if (removeFn) void removeFn();
@@ -734,8 +735,15 @@ export default function App(): React.JSX.Element {
     setFakeCallModalOpen(false);
     setFakeCallActive(false);
 
-    // Bug 02: Obtain fresh GPS coordinates if missing or stale (>30s)
+    // Obtain fresh GPS coordinates if missing or stale (>30s), never blocking SOS
     let resolvedLoc = currentLocation;
+    const existingSource = useLocationStore.getState().locationSource;
+    let resolvedLocationStatus: SOSLocationStatus = resolvedLoc
+      ? Date.now() - resolvedLoc.timestamp <= 30_000 && existingSource !== 'last_known'
+        ? 'fresh'
+        : 'last_known'
+      : 'unavailable';
+
     if (!resolvedLoc || Date.now() - resolvedLoc.timestamp > 30_000) {
       try {
         const freshFix = await Promise.race([
@@ -744,16 +752,22 @@ export default function App(): React.JSX.Element {
         ]);
         if (freshFix?.location) {
           resolvedLoc = freshFix.location;
+          resolvedLocationStatus = freshFix.source === 'last_known' ? 'last_known' : 'fresh';
           setCurrentLocation(freshFix.location, freshFix.source);
+        } else if (resolvedLoc) {
+          resolvedLocationStatus = 'last_known';
         }
       } catch {
-        // Fallback to existing location or explicit unavailable text
+        resolvedLocationStatus = resolvedLoc ? 'last_known' : 'unavailable';
       }
     }
 
+    // Collect optional battery & safe device telemetry without ever blocking or failing SOS
+    const telemetry = await collectSosTelemetryNonBlocking(250);
+
     const locUrl = resolvedLoc
       ? getLocationUrl(resolvedLoc.latitude, resolvedLoc.longitude)
-      : 'GPS location unavailable (enable Location permission)';
+      : null;
     const personal = contacts.filter((c) => !c.isPredefined);
     const primaryContact =
       personal.find((c) => c.isPrimary && c.callEnabled !== false) ??
@@ -769,18 +783,25 @@ export default function App(): React.JSX.Element {
       targetValidation.formatCategory === 'non_standard_configured' &&
       !safetySettings.emergencyNumberVerifiedByUser;
 
-    const baseMsg = buildSOSMessage(
-      womenSafetyUser?.name || 'SURAKSHAK User',
-      locUrl,
-      (i18n.language as Language) || 'en',
-      customSosTemplate || null,
-      null,
-    );
-    const coordLine = resolvedLoc
-      ? `Latitude: ${resolvedLoc.latitude.toFixed(6)}, Longitude: ${resolvedLoc.longitude.toFixed(6)}` +
-        (resolvedLoc.accuracy !== undefined ? `, Accuracy: ±${Math.round(resolvedLoc.accuracy)}m` : '')
-      : 'Coordinates: GPS unavailable';
-    const msg = `${baseMsg}\n${coordLine}\nIncident ID: ${incidentId}`;
+    const msg = buildEnhancedSOSMessage({
+      name: womenSafetyUser?.name || 'SURAKSHAK User',
+      language: (i18n.language as Language) || 'en',
+      incidentId,
+      locationUrl: locUrl,
+      latitude: resolvedLoc?.latitude ?? null,
+      longitude: resolvedLoc?.longitude ?? null,
+      accuracyMeters: resolvedLoc?.accuracy ?? null,
+      locationTimestamp: resolvedLoc?.timestamp ?? null,
+      locationStatus: resolvedLocationStatus,
+      batteryPercent: telemetry.batteryPercent,
+      isCharging: telemetry.isCharging,
+      batteryHealth: telemetry.batteryHealth,
+      deviceManufacturer: telemetry.deviceManufacturer,
+      deviceModel: telemetry.deviceModel,
+      installationId: telemetry.installationId,
+      customTemplate: customSosTemplate || null,
+    });
+    const alertLocUrl = locUrl ?? 'GPS location unavailable (enable Location permission)';
 
     const triggerMethod = sosState.triggerMethod ?? 'button';
     let smsRecordId: string | undefined;
@@ -806,7 +827,7 @@ export default function App(): React.JSX.Element {
 
     // 1. Independent Automatic SMS Workflow
     if (smsTargets.length === 0) {
-      const rec = logSmsAlert('sos', [], [], locUrl, msg, {
+      const rec = logSmsAlert('sos', [], [], alertLocUrl, msg, {
         status: 'failed',
         failureReason: requiresExplicitConfirm
           ? 'Configured emergency number requires verification before SMS/dialer handoff'
@@ -859,7 +880,7 @@ export default function App(): React.JSX.Element {
         }));
       }
 
-      const rec = logSmsAlert('sos', names, [], locUrl, msg, {
+      const rec = logSmsAlert('sos', names, [], alertLocUrl, msg, {
         status: smsStatus,
         recipientPhones: phones,
       });
@@ -914,7 +935,7 @@ export default function App(): React.JSX.Element {
         smsTargets.length === 0 && !dialerResult?.opened
           ? 'failed'
           : 'dispatched',
-      locationUrl: locUrl,
+      locationUrl: alertLocUrl,
       gpsStatus,
       primaryContactPhone: dialTarget,
       recipientCount: personal.length,
@@ -932,11 +953,11 @@ export default function App(): React.JSX.Element {
           ? 'SOS dispatch failed: no personal SMS contacts configured.'
           : `SOS dispatched to ${personal.length} contact(s). SMS composer ${smsStatus === 'handoff_opened' ? 'opened' : 'prepared (no confirmation of delivery)'}.`,
       relatedId: incidentId,
-      location: currentLocation
+      location: resolvedLoc
         ? {
-            latitude: currentLocation.latitude,
-            longitude: currentLocation.longitude,
-            locationUrl: locUrl,
+            latitude: resolvedLoc.latitude,
+            longitude: resolvedLoc.longitude,
+            locationUrl: alertLocUrl,
           }
         : null,
       // Composer handoff is NOT proof of delivery — never report 'confirmed' here.

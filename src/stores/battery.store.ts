@@ -1,5 +1,9 @@
 import { create } from 'zustand';
-import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
+import {
+  isAndroidNativeApp,
+  type NativeBatteryHealth,
+  SurakshakNative,
+} from '@/services/android/surakshak-native';
 import {
   type BatteryProfile,
   type BatteryResourcePolicy,
@@ -19,6 +23,10 @@ interface BatteryStoreState {
   levelPercent: number | null;
   isCharging: boolean;
   isPowerSaveMode: boolean;
+  batteryHealth: NativeBatteryHealth | null;
+  temperatureCelsius: number | null;
+  deviceManufacturer: string | null;
+  deviceModel: string | null;
   sosActive: boolean;
   profile: BatteryProfile;
   policy: BatteryResourcePolicy;
@@ -31,6 +39,10 @@ interface BatteryStoreState {
     levelPercent?: number | null;
     isCharging?: boolean;
     isPowerSaveMode?: boolean;
+    batteryHealth?: NativeBatteryHealth | null;
+    temperatureCelsius?: number | null;
+    deviceManufacturer?: string | null;
+    deviceModel?: string | null;
     sosActive?: boolean;
     supported?: boolean;
   }) => void;
@@ -46,6 +58,10 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
   levelPercent: null,
   isCharging: false,
   isPowerSaveMode: false,
+  batteryHealth: null,
+  temperatureCelsius: null,
+  deviceManufacturer: null,
+  deviceModel: null,
   sosActive: false,
   profile: 'normal',
   policy: getResourcePolicy('normal'),
@@ -61,6 +77,18 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
         : state.levelPercent;
     const nextCharging = partial.isCharging ?? state.isCharging;
     const nextPowerSave = partial.isPowerSaveMode ?? state.isPowerSaveMode;
+    const nextHealth =
+      partial.batteryHealth !== undefined ? partial.batteryHealth : state.batteryHealth;
+    const nextTemp =
+      partial.temperatureCelsius !== undefined
+        ? partial.temperatureCelsius
+        : state.temperatureCelsius;
+    const nextManufacturer =
+      partial.deviceManufacturer !== undefined
+        ? partial.deviceManufacturer
+        : state.deviceManufacturer;
+    const nextModel =
+      partial.deviceModel !== undefined ? partial.deviceModel : state.deviceModel;
     const nextSos = partial.sosActive ?? state.sosActive;
     const nextSupported = partial.supported ?? state.supported;
 
@@ -80,6 +108,8 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
       nextLevel === state.levelPercent &&
       nextCharging === state.isCharging &&
       nextPowerSave === state.isPowerSaveMode &&
+      nextHealth === state.batteryHealth &&
+      nextTemp === state.temperatureCelsius &&
       nextSos === state.sosActive &&
       nextProfile === state.profile &&
       nextSupported === state.supported
@@ -91,6 +121,10 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
       levelPercent: nextLevel,
       isCharging: nextCharging,
       isPowerSaveMode: nextPowerSave,
+      batteryHealth: nextHealth,
+      temperatureCelsius: nextTemp,
+      deviceManufacturer: nextManufacturer,
+      deviceModel: nextModel,
       sosActive: nextSos,
       supported: nextSupported,
       profile: nextProfile,
@@ -115,6 +149,10 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
               levelPercent: ev.levelPercent,
               isCharging: ev.isCharging,
               isPowerSaveMode: ev.isPowerSaveMode,
+              batteryHealth: ev.batteryHealth ?? null,
+              temperatureCelsius: ev.temperatureCelsius ?? null,
+              deviceManufacturer: ev.deviceManufacturer ?? null,
+              deviceModel: ev.deviceModel ?? null,
               supported: true,
             });
           });
@@ -124,6 +162,10 @@ export const useBatteryStore = create<BatteryStoreState>((set, get) => ({
           levelPercent: initial.levelPercent,
           isCharging: initial.isCharging,
           isPowerSaveMode: initial.isPowerSaveMode,
+          batteryHealth: initial.batteryHealth ?? null,
+          temperatureCelsius: initial.temperatureCelsius ?? null,
+          deviceManufacturer: initial.deviceManufacturer ?? null,
+          deviceModel: initial.deviceModel ?? null,
           supported: initial.supported,
         });
         return;

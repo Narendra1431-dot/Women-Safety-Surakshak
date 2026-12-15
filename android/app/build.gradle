@@ -18,8 +18,8 @@ def versionData = versionFile.exists() ? new groovy.json.JsonSlurper().parseText
 def versionMajor = versionData.major ?: 1
 def versionMinor = versionData.minor ?: 0
 def versionPatch = versionData.patch ?: 0
-def versionCode = versionData.versionCode ?: 1
-def versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
+def appVersionCode = (versionData.versionCode ?: 1) as int
+def appVersionName = "${versionMajor}.${versionMinor}.${versionPatch}"
 
 android {
     namespace = "com.surakshak.womensafety"
@@ -28,8 +28,8 @@ android {
         applicationId "com.surakshak.womensafety"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode versionCode
-        versionName versionName
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
