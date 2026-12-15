@@ -1008,6 +1008,9 @@ export default function App(): React.JSX.Element {
 
     setSosSending(false);
     resetSos();
+    // SOS dispatch is complete: release Fake Call / TTS audio suppression so a
+    // later Fake Call is not immediately terminated by a stale suppressor flag.
+    sosAudioSuppressor.deactivate();
     startCooldown();
   }, [
     addSosEvent,
@@ -1133,6 +1136,11 @@ export default function App(): React.JSX.Element {
     callerNumber: string,
     delaySeconds: number,
   ): void => {
+    // Clear a stale SOS audio-suppression flag left over from a completed SOS.
+    // A genuinely active SOS still blocks the Fake Call below.
+    if (sosAudioSuppressor.isSuppressed() && !isSosActive) {
+      sosAudioSuppressor.deactivate();
+    }
     setFakeCallCaller(callerName);
     setFakeCallNumber(callerNumber);
     if (fakeCallTimeoutRef.current !== null) {
@@ -1151,10 +1159,10 @@ export default function App(): React.JSX.Element {
     }, delaySeconds * 1000);
   };
 
-  const handleEndFakeCall = (): void => {
+  const handleEndFakeCall = useCallback((): void => {
     sirenService.stopRingtone();
     setFakeCallActive(false);
-  };
+  }, []);
 
   // Show calculator disguise if manually opened or armed & locked
   if (route === 'calculator' || (isDisguiseEnabled && !isDisguiseUnlocked)) {

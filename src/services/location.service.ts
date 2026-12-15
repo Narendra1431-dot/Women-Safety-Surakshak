@@ -528,16 +528,21 @@ export async function fetchRealNearbyHelpPlaces(
   };
 
   const runExecution = async (): Promise<NearbyPlace[]> => {
-    // Fast-path parallel emergency query so first useful results appear within <5s
+    // Fast-path emergency query runs CONCURRENTLY with the backend proxy
+    // (previously it was awaited first, serializing the two slowest paths).
+    // Whichever finishes first emits/renders; the other is not blocked.
     let priorityPlaces: NearbyPlace[] = [];
+    let fastPathPromise: Promise<NearbyPlace[]> | null = null;
     if (!isTestEnv && onPartialResults) {
       const fastEndpoints = OVERPASS_ENDPOINTS.filter((e) => !isCircuitOpen(e)).slice(0, 2);
       if (fastEndpoints.length > 0) {
-        try {
-          const fastController = new AbortController();
-          const fastTimer = setTimeout(() => fastController.abort(), NEARBY_FAST_PATH_TIMEOUT_MS);
+        const fastController = new AbortController();
+        const fastTimer = setTimeout(() => fastController.abort(), NEARBY_FAST_PATH_TIMEOUT_MS);
+        const onExternalAbortFast = (): void => fastController.abort();
+        externalSignal?.addEventListener('abort', onExternalAbortFast, { once: true });
+        fastPathPromise = (async (): Promise<NearbyPlace[]> => {
           try {
-            priorityPlaces = await Promise.any(
+            const places = await Promise.any(
               fastEndpoints.map(async (ep) => {
                 const res = await fetch(ep, {
                   method: 'POST',
@@ -555,15 +560,22 @@ export async function fetchRealNearbyHelpPlaces(
                 return parsed;
               }),
             );
-            if (priorityPlaces.length > 0 && !controller.signal.aborted) {
-              onPartialResults(priorityPlaces, { source: 'openstreetmap', partial: true });
-            }
+            return places;
           } finally {
             clearTimeout(fastTimer);
+            externalSignal?.removeEventListener('abort', onExternalAbortFast);
           }
-        } catch {
-          // Fast-path is opportunistic; continue to primary proxy / full Overpass / Photon
-        }
+        })();
+        // Progressive rendering: emit partial emergency places as soon as the
+        // fast-path lands, without waiting for the backend proxy.
+        void fastPathPromise
+          .then((places) => {
+            if (places.length > 0) priorityPlaces = places;
+            if (places.length > 0 && !controller.signal.aborted && !externalSignal?.aborted) {
+              onPartialResults(places, { source: 'openstreetmap', partial: true });
+            }
+          })
+          .catch(() => undefined);
       }
     }
 
@@ -572,10 +584,20 @@ export async function fetchRealNearbyHelpPlaces(
         (typeof import.meta !== 'undefined' &&
           (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL?.replace(/\/$/, '')) ||
         '';
+      // The backend proxy gets its OWN short timeout (6s) instead of sharing
+      // the 25s overall budget: a hung proxy must not starve the direct
+      // Overpass/Photon fallbacks that follow.
+      const backendController = new AbortController();
+      const backendTimer = setTimeout(() => backendController.abort(), 6000);
+      const onExternalAbortBackend = (): void => backendController.abort();
+      externalSignal?.addEventListener('abort', onExternalAbortBackend, { once: true });
       const apiResponse = await fetch(
         `${apiBase}/api/nearby-help?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}&radius=${encodeURIComponent(radiusMeters)}`,
-        { signal: controller.signal },
-      );
+        { signal: backendController.signal },
+      ).finally(() => {
+        clearTimeout(backendTimer);
+        externalSignal?.removeEventListener('abort', onExternalAbortBackend);
+      });
       const contentType = apiResponse.headers?.get('content-type') ?? '';
       const isJsonResponse = !contentType.includes('text/html');
       if (apiResponse.ok && isJsonResponse) {
@@ -655,48 +677,94 @@ export async function fetchRealNearbyHelpPlaces(
       // Backend proxy not mounted or returned 502 -> query Overpass directly
     }
 
-    let lastHttpStatus: number | null = null;
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-      if (!isTestEnv && isCircuitOpen(endpoint)) continue;
+    // Backend proxy yielded nothing usable: prefer the concurrent fast-path
+    // emergency results before slower full-catalog fallbacks.
+    if (fastPathPromise) {
       try {
+        const fastPlaces = await fastPathPromise;
+        if (fastPlaces.length > 0) {
+          storeNearbyCache(cacheKey, fastPlaces, 'openstreetmap');
+          return fastPlaces;
+        }
+      } catch {
+        // Fast-path failed too; continue to full-catalog providers.
+      }
+    }
+
+    let lastHttpStatus: number | null = null;
+    // Query all non-open Overpass endpoints IN PARALLEL (bounded by the
+    // endpoint count, 4) instead of serially: one slow endpoint no longer
+    // delays the others. First non-empty result wins; others are aborted.
+    const overpassController = new AbortController();
+    const overpassTimer = setTimeout(() => overpassController.abort(), 10_000);
+    const onExternalAbortOverpass = (): void => overpassController.abort();
+    externalSignal?.addEventListener('abort', onExternalAbortOverpass, { once: true });
+    try {
+      const liveEndpoints = OVERPASS_ENDPOINTS.filter((e) => isTestEnv || !isCircuitOpen(e));
+      const queryOverpassEndpoint = async (endpoint: string): Promise<NearbyPlace[]> => {
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
           body: `data=${encodeURIComponent(query)}`,
-          signal: controller.signal,
+          signal: overpassController.signal,
         });
         if (!response.ok) {
           lastHttpStatus = response.status;
           recordProviderFailure(endpoint);
-          continue;
+          throw new Error(`HTTP ${response.status}`);
         }
         const ct = response.headers?.get('content-type') ?? '';
         if (ct.includes('text/html') || ct.includes('xml')) {
           recordProviderFailure(endpoint);
-          continue;
+          throw new Error('non_json_response');
         }
         const payload = (await response.json()) as OverpassResponse;
         if (payload.error || !Array.isArray(payload.elements)) {
           recordProviderFailure(endpoint);
-          continue;
+          throw new Error('invalid_overpass_payload');
         }
         recordProviderSuccess(endpoint);
         const overpassResults = parseOverpassElements(payload.elements);
-        if (overpassResults.length > 0) {
-          const retrievedAt = Date.now();
-          NEARBY_CLIENT_CACHE.set(cacheKey, {
-            expiresAt: retrievedAt + 60_000,
-            retrievedAt,
-            source: 'openstreetmap',
-            places: overpassResults,
-          });
-          lastNearbyHelpMeta = { cached: false, retrievedAt, source: 'openstreetmap' };
-          return overpassResults;
+        if (overpassResults.length === 0) throw new Error('empty_overpass_results');
+        return overpassResults;
+      };
+
+      let winner: NearbyPlace[] | null = null;
+      if (isTestEnv) {
+        for (const endpoint of liveEndpoints) {
+          try {
+            winner = await queryOverpassEndpoint(endpoint);
+            break;
+          } catch {
+            // try next endpoint sequentially in test env
+          }
         }
-      } catch (err) {
-        recordProviderFailure(endpoint);
-        if (controller.signal.aborted) throw err;
+      } else if (liveEndpoints.length > 0) {
+        winner = await Promise.any(liveEndpoints.map((ep) => queryOverpassEndpoint(ep))).catch(
+          () => null,
+        );
       }
+      if (controller.signal.aborted || externalSignal?.aborted) {
+        throw new Error('aborted');
+      }
+      if (winner && winner.length > 0) {
+        const retrievedAt = Date.now();
+        NEARBY_CLIENT_CACHE.set(cacheKey, {
+          expiresAt: retrievedAt + 60_000,
+          retrievedAt,
+          source: 'openstreetmap',
+          places: winner,
+        });
+        lastNearbyHelpMeta = { cached: false, retrievedAt, source: 'openstreetmap' };
+        return winner;
+      }
+    } catch (err) {
+      if (controller.signal.aborted || externalSignal?.aborted) throw err;
+      // fall through to Photon/Nominatim fallbacks
+    } finally {
+      clearTimeout(overpassTimer);
+      overpassController.abort();
+      externalSignal?.removeEventListener('abort', onExternalAbortOverpass);
     }
 
     // Parallel Photon OSM fallback (browser-friendly CORS & fast parallel queries, never blocking on sequential Nominatim loops)

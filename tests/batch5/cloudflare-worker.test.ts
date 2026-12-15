@@ -48,7 +48,11 @@ describe('Cloudflare Worker API Adapter', () => {
     const postRes = await worker.fetch(
       new Request('https://surakshak.example/api/community/posts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-user-id': 'cf_user_1' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer verified-token',
+          'x-user-id': 'cf_user_1',
+        },
         body: JSON.stringify({
           incidentId: 'CF-INC-1',
           isAnonymous: true,
@@ -57,7 +61,12 @@ describe('Cloudflare Worker API Adapter', () => {
           longitude: 78.486671,
         }),
       }),
-      {},
+      {
+        // Test-injected verifier mirrors firebase-admin verifyIdToken in production.
+        tokenVerifier: async (token: string, projectId: string) =>
+          token === 'verified-token' && projectId === 'surakshak-test' ? { uid: 'cf_user_1' } : null,
+        FIREBASE_PROJECT_ID: 'surakshak-test',
+      },
     );
     expect(postRes.status).toBe(201);
     const postJson = (await postRes.json()) as {

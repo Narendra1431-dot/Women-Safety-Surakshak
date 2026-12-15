@@ -10,5 +10,43 @@
   },
   "observability": {
     "enabled": true
+  },
+  // Strict CORS allowlist (comma-separated web origins). Capacitor Android origins
+  // (capacitor://localhost, http(s)://localhost, ionic://localhost) are always allowed.
+  "vars": {
+    "ALLOWED_ORIGINS": "https://women-safety-surakshak.pages.dev,https://women-safety-surakshak.workers.dev",
+    "REQUIRE_AUTH_WRITES": "1",
+    "FIREBASE_PROJECT_ID": "REPLACE_WITH_FIREBASE_PROJECT_ID"
+  },
+  // D1 database for persistent community posts. Create + apply schema first:
+  //   npx wrangler d1 create surakshak-db
+  //   npx wrangler d1 execute surakshak-db --remote --file=worker/schema.sql
+  // Update database_id below with the ID returned by `d1 create`.
+  // Without the binding the worker keeps using in-memory storage (safe fallback).
+  // PRODUCTION database: only apply after explicit approval.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "surakshak-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "env": {
+    // Separate PREVIEW environment: own worker name, own D1 database, never production.
+    "preview": {
+      "name": "women-safety-surakshak-preview",
+      "vars": {
+        "ALLOWED_ORIGINS": "https://women-safety-surakshak-preview.pages.dev,http://localhost:5173,http://localhost:3000",
+        "REQUIRE_AUTH_WRITES": "1",
+        "FIREBASE_PROJECT_ID": "REPLACE_WITH_FIREBASE_PROJECT_ID"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "surakshak-db-preview",
+          "database_id": "REPLACE_WITH_PREVIEW_D1_DATABASE_ID"
+        }
+      ]
+    }
   }
 }

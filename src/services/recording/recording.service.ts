@@ -374,19 +374,21 @@ class RecordingService {
   }
 
   notifyRecordingStarted(): void {
-    voiceNotificationService.announceEvent('recording_started', {
-      dedupeKey: `rec_start_${Math.floor(Date.now() / 5_000)}`,
-      category: 'recording',
-      priority: 'normal',
-    });
+    // Silent recording start - no TTS announcement or beep
+    // voiceNotificationService.announceEvent('recording_started', {
+    //   dedupeKey: `rec_start_${Math.floor(Date.now() / 5_000)}`,
+    //   category: 'recording',
+    //   priority: 'normal',
+    // });
   }
 
   notifyRecordingStopped(): void {
-    voiceNotificationService.announceEvent('recording_stopped', {
-      dedupeKey: `rec_stop_${Math.floor(Date.now() / 5_000)}`,
-      category: 'recording',
-      priority: 'normal',
-    });
+    // Silent recording stop - no TTS announcement or beep
+    // voiceNotificationService.announceEvent('recording_stopped', {
+    //   dedupeKey: `rec_stop_${Math.floor(Date.now() / 5_000)}`,
+    //   category: 'recording',
+    //   priority: 'normal',
+    // });
   }
 }
 

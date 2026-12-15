@@ -59,12 +59,20 @@ import { useTranslation } from 'react-i18next';
 import { APP_CONFIG, SAFE_CHECKIN_INTERVAL_OPTIONS_MINUTES } from '@/constants/config';
 import { PREDEFINED_EMERGENCY_NUMBERS } from '@/constants/emergency-numbers';
 import { publishConfirmedIncidentToCommunity } from '@/services/community/community-feed.service';
+import {
+  buildTranscriptionRecord,
+  dispatchIncidentToRecipients,
+  formatIncidentSummaryMessage,
+  type IncidentSendPhase,
+  uploadPrivateIncidentAttachment,
+} from '@/services/incident/incident-comm.service';
 import { UNSAFE_AREA_CATEGORIES, UNSAFE_CATEGORY_LABEL_KEY } from '@/constants/map';
 import { STORAGE_KEYS } from '@/constants/storage';
 import { isAndroidNativeApp, SurakshakNative } from '@/services/android/surakshak-native';
 import { getActiveCheckInAdapter, type CheckInPlatformStatus } from '@/services/checkin/checkin.adapters';
 import { attachmentService, type ProcessedAttachment } from '@/services/attachment/attachment.service';
 import { transcriptionService, type TranscriptionLanguage } from '@/services/transcription/transcription.service';
+import { translateToEnglish } from '@/services/transcription/translation.service';
 import {
   recordingService,
   saveAudioBlob,
@@ -73,6 +81,7 @@ import {
 import { useAlertHistoryStore, filterAlertEvents } from '@/stores/alert-history.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useLocationStore } from '@/stores/location.store';
+import { useRadarStore } from '@/stores/radar.store';
 import { useSafetyStore } from '@/stores/safety.store';
 import { useUserStore } from '@/stores/user.store';
 import type {
@@ -1408,6 +1417,74 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
   const deleteIncidentReport = useSafetyStore((s) => s.deleteIncidentReport);
   const createCommunityPost = useSafetyStore((s) => s.createCommunityPost);
   const syncPendingIncidents = useSafetyStore((s) => s.syncPendingIncidents);
+  const verifiedRadarUsers = useRadarStore((s) => s.verifiedUsers);
+
+  const [severity, setSeverity] = useState<IncidentSeverity>('medium');
+  const [safetyStatus, setSafetyStatus] = useState<SafetyStatus>('unknown');
+  const [attachments, setAttachments] = useState<IncidentAttachment[]>([]);
+  const [voiceTranscriptions, setVoiceTranscriptions] = useState<VoiceTranscription[]>([]);
+  const [sendPhase, setSendPhase] = useState<IncidentSendPhase>('idle');
+  const [showSummaryPreview, setShowSummaryPreview] = useState(false);
+  const [sendToNearbyRadar, setSendToNearbyRadar] = useState(false);
+
+  const handleMultimediaSelect = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    setError(null);
+    try {
+      const processed: ProcessedAttachment[] = await attachmentService.processFiles(files, {
+        transcribeVoiceNotes: false,
+      });
+      setAttachments((prev) => [...prev, ...processed.map((p) => p.attachment)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unsupported file type or size.');
+    }
+    e.target.value = '';
+  };
+
+  const handleQuickReport = async (): Promise<void> => {
+    if (isSubmitting) return;
+    setSendPhase('preparing');
+    setIsSubmitting(true);
+    setError(null);
+    const quickTitle =
+      title.trim() || `Quick Emergency Report (${t(UNSAFE_CATEGORY_LABEL_KEY[category])})`;
+    const quickDesc =
+      description.trim() ||
+      'Emergency quick incident report triggered. Please check location and respond.';
+    setSendPhase('sending');
+    const created = submitIncidentReport({
+      reportedBy: userId,
+      title: quickTitle,
+      description: quickDesc,
+      category,
+      severity: 'critical',
+      safetyStatus: 'need_help',
+      quickReport: true,
+      latitude: currentLocation?.latitude ?? null,
+      longitude: currentLocation?.longitude ?? null,
+      accuracy: currentLocation?.accuracy ?? null,
+      locationLabel: currentLocation
+        ? `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`
+        : 'GPS unavailable',
+      isAnonymous,
+      shareWithCommunity: false,
+      communityPostId: null,
+      incidentAt: Date.now(),
+      photos,
+      attachments,
+      voiceTranscriptions,
+      uploadProgress: 50,
+    });
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const syncRes = await syncPendingIncidents(userId);
+      setSendPhase(syncRes.synced > 0 ? 'sent_to_server' : 'failed');
+    } else {
+      setSendPhase('failed');
+    }
+    setIsSubmitting(false);
+    setSubmittedCode(created.incidentCode ?? created.id);
+  };
 
   const ownReports = useMemo(
     () => allReports.filter((r) => r.reportedBy === userId),
@@ -1425,6 +1502,11 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedCode, setSubmittedCode] = useState<string | null>(null);
+
+  // Voice-to-text state
+  const [isListeningSpeech, setIsListeningSpeech] = useState(false);
+  const [speechLang, setSpeechLang] = useState<TranscriptionLanguage>('en');
+  const [speechStatusMsg, setSpeechStatusMsg] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | UnsafeAreaCategory>('all');
@@ -1511,6 +1593,50 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
     setUploadProgress(0);
     setEditingReportId(null);
     setError(null);
+  };
+
+  const handleToggleVoiceToText = async (): Promise<void> => {
+    if (isListeningSpeech) {
+      await transcriptionService.stopListening();
+      setIsListeningSpeech(false);
+      setSpeechStatusMsg('Transcription stopped. You can edit the text above.');
+      return;
+    }
+    setSpeechStatusMsg('Listening… speak clearly.');
+    setIsListeningSpeech(true);
+    transcriptionService.setLanguage(speechLang);
+    const started = await transcriptionService.startListening({
+      onPartialResult: (res) => {
+        setSpeechStatusMsg(`Listening (${res.language}): ${res.transcript}`);
+      },
+      onFinalResult: async (res) => {
+        if (!res.transcript) return;
+        let finalText = res.transcript;
+        // Auto-translate to English if not already English
+        if (res.language !== 'en') {
+          setSpeechStatusMsg(`Translating from ${res.language} to English…`);
+          const translation = await translateToEnglish(res.transcript, res.language);
+          if (translation.translated) {
+            finalText = translation.translatedText;
+          }
+        }
+        setDescription((prev) => (prev ? `${prev.trim()} ${finalText}` : finalText));
+        if (!title.trim()) {
+          setTitle(finalText.slice(0, 60));
+        }
+        setSpeechStatusMsg('Transcript added to description (editable).');
+      },
+      onError: (msg) => {
+        setIsListeningSpeech(false);
+        setSpeechStatusMsg(msg);
+      },
+      onEnd: () => {
+        setIsListeningSpeech(false);
+      },
+    });
+    if (!started) {
+      setIsListeningSpeech(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
@@ -1676,19 +1802,41 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
         onSubmit={(e) => void handleSubmit(e)}
         className="space-y-4 rounded-3xl border border-stone/15 bg-white p-5 dark:border-dark-border dark:bg-charcoal"
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-bold text-ink dark:text-off-white">
             {editingReportId ? 'Edit Incident Report' : 'New Incident Report'}
           </span>
-          {editingReportId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="text-xs font-semibold text-stone hover:underline cursor-pointer"
-            >
-              {t('ui.cancelEdit')}
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {sendPhase !== 'idle' && (
+              <span
+                data-testid="incident-send-phase"
+                className="rounded-lg bg-shakti-purple/15 px-2.5 py-1 text-[10px] font-bold uppercase text-shakti-purple"
+              >
+                {sendPhase.replace(/_/g, ' ')}
+              </span>
+            )}
+            {!editingReportId && (
+              <button
+                type="button"
+                data-testid="quick-report-btn"
+                disabled={isSubmitting}
+                onClick={() => void handleQuickReport()}
+                className="inline-flex items-center gap-1 rounded-xl bg-error-red px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {t('incidentReport.tabQuick', 'Quick Report')}
+              </button>
+            )}
+            {editingReportId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="text-xs font-semibold text-stone hover:underline cursor-pointer"
+              >
+                {t('ui.cancelEdit')}
+              </button>
+            )}
+          </div>
         </div>
 
         {error && (
@@ -1738,6 +1886,66 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
           className="w-full rounded-xl border border-stone/20 bg-off-white px-3.5 py-2.5 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
         />
 
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <select
+                aria-label={t('incidentReport.transcriptionLanguage', 'Transcription Language')}
+                value={speechLang}
+                onChange={(e) => setSpeechLang(e.target.value as TranscriptionLanguage)}
+                className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
+              >
+                <option value="en">English</option>
+                <option value="te">తెలుగు</option>
+                <option value="hi">हिन्दी</option>
+                <option value="mr">मराठी</option>
+              </select>
+              <button
+                type="button"
+                data-testid="voice-to-text-btn"
+                onClick={() => void handleToggleVoiceToText()}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                  isListeningSpeech
+                    ? 'bg-error-red text-white'
+                    : 'bg-shakti-purple/15 text-shakti-purple'
+                }`}
+              >
+                {isListeningSpeech ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                {isListeningSpeech
+                  ? t('incidentReport.stopTranscription', 'Stop Transcription')
+                  : t('incidentReport.startTranscription', 'Start Transcription')}
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Severity"
+                value={severity}
+                onChange={(e) => setSeverity(e.target.value as IncidentSeverity)}
+                className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
+              >
+                <option value="low">{t('incidentReport.severity.low', 'Low')}</option>
+                <option value="medium">{t('incidentReport.severity.medium', 'Medium')}</option>
+                <option value="high">{t('incidentReport.severity.high', 'High')}</option>
+                <option value="critical">{t('incidentReport.severity.critical', 'Critical')}</option>
+              </select>
+              <select
+                aria-label="Safety Status"
+                value={safetyStatus}
+                onChange={(e) => setSafetyStatus(e.target.value as SafetyStatus)}
+                className="rounded-xl border border-stone/20 bg-off-white px-2.5 py-1.5 text-xs dark:border-dark-border dark:bg-near-black dark:text-off-white"
+              >
+                <option value="unknown">{t('incidentReport.safetyStatus.unknown', 'Unknown')}</option>
+                <option value="safe">{t('incidentReport.safetyStatus.safe', 'Safe')}</option>
+                <option value="in_danger">{t('incidentReport.safetyStatus.in_danger', 'In Danger')}</option>
+                <option value="need_help">{t('incidentReport.safetyStatus.need_help', 'Need Help')}</option>
+              </select>
+            </div>
+          </div>
+          {speechStatusMsg && (
+            <p className="text-[11px] font-medium text-shakti-purple">{speechStatusMsg}</p>
+          )}
+        </div>
+
         <textarea
           rows={4}
           value={description}
@@ -1745,6 +1953,44 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
           placeholder="Describe what happened, landmarks, or vehicle details (min 10 chars)..."
           className="w-full rounded-xl border border-stone/20 bg-off-white px-3.5 py-2.5 text-sm dark:border-dark-border dark:bg-near-black dark:text-off-white"
         />
+
+        {!editingReportId && (
+          <div className="space-y-2">
+            <label className="inline-flex items-center gap-2 rounded-xl border border-dashed border-stone/30 px-3.5 py-2 text-xs font-semibold text-ink dark:border-dark-border dark:text-off-white cursor-pointer">
+              <Upload className="h-4 w-4 text-shakti-purple" />
+              {t('incidentReport.addAttachment', 'Add attachment')} (Video, Audio, PDF, Docs)
+              <input
+                type="file"
+                data-testid="multimedia-attachment-input"
+                accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv"
+                multiple
+                onChange={(e) => void handleMultimediaSelect(e)}
+                className="hidden"
+              />
+            </label>
+            {attachments.length > 0 && (
+              <div className="space-y-1.5">
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-off-white px-3 py-2 text-xs dark:bg-near-black"
+                  >
+                    <span className="truncate font-medium text-ink dark:text-off-white">
+                      {att.name} ({Math.max(1, Math.round(att.sizeBytes / 1024))} KB • {att.type})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                      className="text-error-red cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {!editingReportId && (
           <div className="space-y-2">
@@ -1814,6 +2060,51 @@ export function IncidentReportScreen({ onBack }: ScreenProps): React.JSX.Element
             />
             Share with Community Feed (sanitized; personal info is redacted)
           </label>
+        )}
+
+        {!editingReportId && (
+          <>
+            <label className="flex items-center gap-2 text-xs font-medium text-ink dark:text-off-white">
+              <input
+                type="checkbox"
+                checked={sendToNearbyRadar}
+                onChange={(e) => setSendToNearbyRadar(e.target.checked)}
+                className="rounded accent-shakti-purple"
+              />
+              Send to verified Nearby Surakshak Users ({verifiedRadarUsers.length})
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowSummaryPreview((v) => !v)}
+              className="text-xs font-semibold text-shakti-purple underline cursor-pointer"
+            >
+              {showSummaryPreview
+                ? 'Hide Summary Preview'
+                : t('incidentReport.previewMessage', 'Preview Message')}
+            </button>
+            {showSummaryPreview && (
+              <pre
+                data-testid="incident-summary-preview"
+                className="whitespace-pre-wrap rounded-2xl bg-off-white p-3 font-sans text-[11px] leading-relaxed text-ink dark:bg-near-black dark:text-off-white"
+              >
+                {formatIncidentSummaryMessage({
+                  incidentId: 'PREVIEW',
+                  reporterName: isAnonymous ? 'Anonymous Member' : userName,
+                  category,
+                  description: description.trim(),
+                  transcriptText: voiceTranscriptions[0]?.transcript ?? null,
+                  incidentAt: Date.now(),
+                  locationLabel: currentLocation
+                    ? `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`
+                    : 'GPS unavailable',
+                  latitude: currentLocation?.latitude ?? null,
+                  longitude: currentLocation?.longitude ?? null,
+                  attachments,
+                  statusLabel: sendPhase,
+                })}
+              </pre>
+            )}
+          </>
         )}
 
         <button

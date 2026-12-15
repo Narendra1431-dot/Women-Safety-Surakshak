@@ -731,6 +731,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
             return
         }
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            // Text-only share by contract: never attach files, images, or
+            // profile/Get-Up media. EXTRA_STREAM is explicitly absent.
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TEXT, text)

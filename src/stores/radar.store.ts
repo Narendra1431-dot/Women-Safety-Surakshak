@@ -823,9 +823,16 @@ export const useRadarStore = create<RadarState>((set, get) => ({
       longitude: params.longitude,
       radiusMeters: 5000,
     });
+    // Deduplicate resolved users by userId
+    const seenUserIds = new Set<string>();
+    const dedupedResolved = resolved.filter((u) => {
+      if (seenUserIds.has(u.userId)) return false;
+      seenUserIds.add(u.userId);
+      return true;
+    });
     const blocked = new Set(get().blockedUserIds);
     set({
-      verifiedUsers: resolved.filter((u) => !blocked.has(u.userId)),
+      verifiedUsers: dedupedResolved.filter((u) => !blocked.has(u.userId)),
     });
   },
 
@@ -975,7 +982,9 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     if (ok) {
       set((state) => ({
         verifiedUsers: state.verifiedUsers.map((u) =>
-          u.userId === targetUserId ? { ...u, connectionStatus: 'pending_outgoing' } : u,
+          u.userId === targetUserId && u.connectionStatus === 'none'
+            ? { ...u, connectionStatus: 'pending_outgoing' }
+            : u,
         ),
       }));
     }
@@ -991,7 +1000,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     if (ok) {
       set((state) => ({
         verifiedUsers: state.verifiedUsers.map((u) =>
-          u.userId === fromUserId
+          u.userId === fromUserId && u.connectionStatus === 'pending_incoming'
             ? { ...u, connectionStatus: accepted ? 'accepted' : 'none' }
             : u,
         ),
@@ -1011,6 +1020,11 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   },
 
   sendChatMessage: async (params) => {
+    const state = get();
+    const peer = state.verifiedUsers.find((u) => u.userId === params.recipientId);
+    if (!peer || peer.connectionStatus !== 'accepted') {
+      return { ok: false, error: 'not_connected' };
+    }
     const clientMsgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const res = await sendRadarMessageApi(params.userId, {
       recipientId: params.recipientId,
@@ -1028,7 +1042,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         return {
           messagesByPeer: {
             ...state.messagesByPeer,
-            [params.recipientId]: [...prev, saved],
+            [params.recipientId]: [...prev, { ...saved, status: 'sent' }],
           },
         };
       });

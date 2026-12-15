@@ -128,6 +128,25 @@ export async function copyOfficialLink(
   return false;
 }
 
+/**
+ * The ONLY payload used for "Share App". It is constructed solely from the
+ * approved release metadata: app name, approved description text, and the
+ * official download URL embedded in the text.
+ *
+ * Deliberately contains NO `url` field (some Web Share targets unfurl it
+ * into a link-preview card showing page/profile appearance), NO files, and
+ * NO user/profile/Get-Up data — this function accepts no user input, so
+ * personalization is impossible by construction.
+ */
+export function buildAppSharePayload(
+  metadata: ReleaseMetadata = DEFAULT_RELEASE_METADATA,
+): { title: string; text: string } {
+  return {
+    title: 'SURAKSHAK — WOMEN SAFETY APP',
+    text: buildShareMessage(metadata),
+  };
+}
+
 export type ShareAppOutcome =
   | { status: 'shared'; method: 'native' | 'web_share' }
   | { status: 'copied'; method: 'clipboard' }
@@ -137,8 +156,7 @@ export type ShareAppOutcome =
 export async function shareSurakshakApp(
   metadata: ReleaseMetadata = DEFAULT_RELEASE_METADATA,
 ): Promise<ShareAppOutcome> {
-  const title = 'SURAKSHAK — WOMEN SAFETY APP';
-  const text = buildShareMessage(metadata);
+  const { title, text } = buildAppSharePayload(metadata);
   const url = getOfficialDownloadPageUrl(metadata);
 
   if (!url.startsWith('https://')) {
@@ -158,7 +176,9 @@ export async function shareSurakshakApp(
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
-      await navigator.share({ title, text, url });
+      // Text-only payload: no `url`, no `files` — nothing for the target app
+      // to unfurl into a profile/Get-Up preview card.
+      await navigator.share({ title, text });
       return { status: 'shared', method: 'web_share' };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {

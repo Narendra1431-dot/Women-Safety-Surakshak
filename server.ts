@@ -5,9 +5,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { createCommunityRouter } from './src/services/community/community-backend';
+import { createIncidentCommRouter } from './src/services/incident/incident-backend';
 import { createRadarRouter } from './src/services/radar/radar-backend';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
+import { PRIVACY_HTML, TERMS_HTML } from './src/server/legal-pages';
 
 interface NearbyPlaceDto {
   id: string;
@@ -981,6 +983,13 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
   });
 
   router.use(
+    '/incidents',
+    createIncidentCommRouter((req, res) =>
+      resolveAuthenticatedUserId(req, res, options?.tokenVerifier),
+    ),
+  );
+
+  router.use(
     '/community',
     createCommunityRouter((req, res) =>
       resolveAuthenticatedUserId(req, res, options?.tokenVerifier),
@@ -993,6 +1002,18 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
       resolveAuthenticatedUserId(req, res, options?.tokenVerifier),
     ),
   );
+
+  router.get('/privacy', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(PRIVACY_HTML);
+  });
+
+  router.get('/terms', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(TERMS_HTML);
+  });
 
   router.get('/release/latest', (_req: Request, res: Response) => {
     try {

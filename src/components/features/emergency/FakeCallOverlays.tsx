@@ -417,6 +417,12 @@ export function IncomingCallOverlay({
   const voiceHoldTimerRef = useRef<number | null>(null);
   const activeCallRef = useRef(false);
   const endedOnceRef = useRef(false);
+  // Activation-edge tracking: a Fake Call session is initialized exactly once
+  // when `visible` flips false -> true. Later prop/rerender changes (including
+  // callerName) must never reset the session or end ringing mid-call.
+  const prevVisibleRef = useRef(false);
+  const endSessionRef = useRef<() => void>(() => undefined);
+  const isMutedRef = useRef(false);
   const isTtsSpeakingRef = useRef(false);
   const lastHandledSpeechRef = useRef<{ text: string; at: number } | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -476,6 +482,16 @@ export function IncomingCallOverlay({
   }, [clearTimers, cleanupListenersAndRec, onDecline]);
 
   useEffect(() => {
+    endSessionRef.current = endFakeCallSession;
+  }, [endFakeCallSession]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
     if (!visible) {
       activeCallRef.current = false;
       endedOnceRef.current = false;
@@ -490,6 +506,9 @@ export function IncomingCallOverlay({
       void stopFakeCallAudio();
       return;
     }
+    // Already initialized for this activation: ignore rerenders/prop churn so
+    // ringing is never interrupted and the conversation context is not reset.
+    if (wasVisible) return;
     endedOnceRef.current = false;
     isTtsSpeakingRef.current = false;
     lastHandledSpeechRef.current = null;
@@ -503,8 +522,7 @@ export function IncomingCallOverlay({
     }
     setAvatarState('INCOMING');
     ctxRef.current = createFakeCallContext(callerName, globalLang);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, callerName, clearTimers, cleanupListenersAndRec]);
+  }, [visible, clearTimers, cleanupListenersAndRec]);
 
   useEffect(() => {
     const globalLang = normalizeFakeCallLanguage(i18n.language);
@@ -522,13 +540,14 @@ export function IncomingCallOverlay({
 
   useEffect(() => {
     if (!visible) return;
-    if (sosAudioSuppressor.isSuppressed()) {
-      endFakeCallSession();
-      return;
-    }
+    // React only to an SOS suppression that *starts* during this call.
+    // A synchronous isSuppressed() check here previously terminated ringing
+    // whenever this effect re-ran while a stale suppression flag from an
+    // earlier SOS was still set. Stale flags are cleared when scheduling
+    // (App) and when an SOS completes.
     const unsub = sosAudioSuppressor.subscribe((suppressed) => {
       if (suppressed) {
-        endFakeCallSession();
+        endSessionRef.current();
       }
     });
     const handleVisibility = (): void => {
@@ -539,7 +558,7 @@ export function IncomingCallOverlay({
         sirenService.stopRingtone();
         void stopFakeCallAudio();
         if (activeCallRef.current) {
-          setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+          setAvatarState(isMutedRef.current ? 'MUTED' : 'ANSWERED');
         }
       }
     };
@@ -570,7 +589,8 @@ export function IncomingCallOverlay({
           speakTimerRef.current = null;
         }
         setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
-        scheduleAutoListen(ctxRef.current.sessionId, 350);
+        // Do NOT call scheduleAutoListen here - the fallback timer in pushCallerTurn handles it
+        // This prevents duplicate turn processing from native + web TTS race
       }
     }).then((h) => {
       if (!active) {
@@ -596,15 +616,18 @@ export function IncomingCallOverlay({
   }, [visible, answered]);
 
   const startListeningRef = useRef<() => Promise<void>>(async () => undefined);
+  // Single-flight guard: prevent concurrent turn processing from multiple TTS callbacks
+  const turnProcessingRef = useRef(false);
 
   const scheduleAutoListen = useCallback((sessionId: string, delayMs = 350) => {
     if (!activeCallRef.current || isMuted || sosAudioSuppressor.isSuppressed()) return;
+    if (turnProcessingRef.current) return;
     if (autoListenTimerRef.current !== null) {
       window.clearTimeout(autoListenTimerRef.current);
     }
     autoListenTimerRef.current = window.setTimeout(() => {
       autoListenTimerRef.current = null;
-      if (activeCallRef.current && !isTtsSpeakingRef.current && ctxRef.current.sessionId === sessionId) {
+      if (activeCallRef.current && !isTtsSpeakingRef.current && !turnProcessingRef.current && ctxRef.current.sessionId === sessionId) {
         void startListeningRef.current();
       }
     }, delayMs);
@@ -616,78 +639,84 @@ export function IncomingCallOverlay({
       options?: { isSilenceTimeout?: boolean; isOffline?: boolean },
     ) => {
       if (!activeCallRef.current) return;
-      const sessionId = ctxRef.current.sessionId;
-      setAvatarState('THINKING');
+      if (turnProcessingRef.current) return;
+      turnProcessingRef.current = true;
+      try {
+        const sessionId = ctxRef.current.sessionId;
+        setAvatarState('THINKING');
 
-      const { line, nextContext } =
-        userText !== null && !options?.isSilenceTimeout && !options?.isOffline
-          ? await requestOnlineFakeCallReply(ctxRef.current, userText, voiceProfile.gender)
-          : generateNextCallerResponse(ctxRef.current, userText, options);
-      if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
-      ctxRef.current = nextContext;
+        const { line, nextContext } =
+          userText !== null && !options?.isSilenceTimeout && !options?.isOffline
+            ? await requestOnlineFakeCallReply(ctxRef.current, userText, voiceProfile.gender)
+            : generateNextCallerResponse(ctxRef.current, userText, options);
+        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+        ctxRef.current = nextContext;
 
-      if (!line) {
-        // Max silence retries reached -> wait quietly in LISTENING/ANSWERED without repeating
-        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
-        return;
-      }
+        if (!line) {
+          // Max silence retries reached -> wait quietly in LISTENING/ANSWERED without repeating
+          setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+          return;
+        }
 
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `caller_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          speaker: 'caller',
-          text: line,
-          timestamp: Date.now(),
-        },
-      ]);
-
-      if (!isMuted && !sosAudioSuppressor.isSuppressed()) {
-        isTtsSpeakingRef.current = true;
-        const res = await speakFakeCallLine(
-          line,
-          nextContext.language,
-          isMuted,
-          voiceProfile,
+        setTurns((prev) => [
+          ...prev,
           {
-            onStart: () => {
-              if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
-              isTtsSpeakingRef.current = true;
-              setAvatarState('SPEAKING');
+            id: `caller_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            speaker: 'caller',
+            text: line,
+            timestamp: Date.now(),
+          },
+        ]);
+
+        if (!isMuted && !sosAudioSuppressor.isSuppressed()) {
+          isTtsSpeakingRef.current = true;
+          const res = await speakFakeCallLine(
+            line,
+            nextContext.language,
+            isMuted,
+            voiceProfile,
+            {
+              onStart: () => {
+                if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+                isTtsSpeakingRef.current = true;
+                setAvatarState('SPEAKING');
+              },
+              onEnd: () => {
+                if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+                isTtsSpeakingRef.current = false;
+                if (speakTimerRef.current !== null) {
+                  window.clearTimeout(speakTimerRef.current);
+                  speakTimerRef.current = null;
+                }
+                setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+                // Do NOT call scheduleAutoListen here - the native TTS listener or fallback timer will handle it
+              },
             },
-            onEnd: () => {
+          );
+          if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+          if (res.spoken) {
+            setAvatarState('SPEAKING');
+            if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
+            speakTimerRef.current = window.setTimeout(() => {
               if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
               isTtsSpeakingRef.current = false;
-              if (speakTimerRef.current !== null) {
-                window.clearTimeout(speakTimerRef.current);
-                speakTimerRef.current = null;
-              }
               setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
               scheduleAutoListen(sessionId, 350);
-            },
-          },
-        );
-        if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
-        if (res.spoken) {
-          setAvatarState('SPEAKING');
-          if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
-          speakTimerRef.current = window.setTimeout(() => {
-            if (!activeCallRef.current || ctxRef.current.sessionId !== sessionId) return;
+            }, Math.max(4500, line.length * 95));
+          } else {
             isTtsSpeakingRef.current = false;
             setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
-            scheduleAutoListen(sessionId, 350);
-          }, Math.max(4500, line.length * 95));
+            if (res.error) {
+              setStatusNote(`${res.error} (showing on-screen dialogue)`);
+            }
+            scheduleAutoListen(sessionId, 1200);
+          }
         } else {
           isTtsSpeakingRef.current = false;
           setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
-          if (res.error) {
-            setStatusNote(`${res.error} (showing on-screen dialogue)`);
-          }
-          scheduleAutoListen(sessionId, 1200);
         }
-      } else {
-        isTtsSpeakingRef.current = false;
-        setAvatarState(isMuted ? 'MUTED' : 'ANSWERED');
+      } finally {
+        turnProcessingRef.current = false;
       }
     },
     [isMuted, voiceProfile, scheduleAutoListen],
