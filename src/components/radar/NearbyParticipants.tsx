@@ -88,9 +88,22 @@ export function NearbyParticipants({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-mono text-sm font-bold text-ink dark:text-off-white">
-                      {peer.participantId}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-mono text-sm font-bold text-ink dark:text-off-white">
+                        {peer.participantId}
+                      </p>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          peer.deviceCategory === 'normal_bluetooth'
+                            ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                            : 'bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                        }`}
+                      >
+                        {peer.deviceCategory === 'normal_bluetooth'
+                          ? t('ui.radarNormalBluetooth', 'Normal Bluetooth')
+                          : t('ui.radarSurakshakUser', 'Surakshak User')}
+                      </span>
+                    </div>
                     <p className="mt-0.5 text-xs text-stone dark:text-dark-text-secondary">
                       {peer.transport === 'wifi_aware'
                         ? t('radar.directTransportWifiAware')
@@ -131,7 +144,11 @@ export function NearbyParticipants({
                 </div>
 
                 <div className="mt-3 flex gap-2">
-                  {peer.connectionStatus === 'awaiting_consent' ? (
+                  {peer.deviceCategory === 'normal_bluetooth' ? (
+                    <p className="text-[11px] text-stone dark:text-dark-text-secondary">
+                      {t('ui.radarNormalBtNoMessaging', 'Anonymous nearby Bluetooth device — direct messaging is disabled.')}
+                    </p>
+                  ) : peer.connectionStatus === 'awaiting_consent' ? (
                     <>
                       <button
                         type="button"

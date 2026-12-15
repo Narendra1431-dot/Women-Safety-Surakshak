@@ -1,4 +1,4 @@
-import { Radio } from 'lucide-react';
+import { Bluetooth, Radio, Shield } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RadarParticipant, RadarScanState } from '@/types/radar.types';
@@ -52,12 +52,13 @@ export function RadarDisplay({
           <div className="h-full w-0.5 bg-gradient-to-b from-indigo-400 via-indigo-400/20 to-transparent" />
         </div>
 
-        {/* Real verified nearby participant blips only */}
+        {/* Real discovered blips: Grey for Normal Bluetooth, Green/Blue Shield for verified Surakshak Users */}
         {participants.map((peer) => {
           const rad = (peer.bearingDegrees * Math.PI) / 180;
           const normalized = Math.max(0.28, Math.min(0.86, (-peer.signalRssi - 40) / 60));
           const x = 50 + Math.cos(rad) * normalized * 45;
           const y = 50 + Math.sin(rad) * normalized * 45;
+          const isNormalBt = peer.deviceCategory === 'normal_bluetooth';
           const connected = peer.connectionStatus === 'connected';
           return (
             <button
@@ -65,14 +66,19 @@ export function RadarDisplay({
               type="button"
               onClick={() => onSelectParticipant?.(peer)}
               data-testid={`radar-blip-${peer.participantId}`}
+              data-device-category={peer.deviceCategory ?? 'surakshak_user'}
               aria-label={`Participant ${peer.participantId}`}
               style={{ left: `${x}%`, top: `${y}%` }}
-              className={`absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white text-[10px] font-bold text-white shadow cursor-pointer ${
-                connected ? 'bg-forest-green' : 'bg-blue-600'
+              className={`absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 text-[10px] font-bold text-white shadow cursor-pointer ${
+                isNormalBt
+                  ? 'border-slate-300 bg-slate-500'
+                  : connected
+                    ? 'border-white bg-forest-green'
+                    : 'border-white bg-blue-600'
               }`}
               title={`${peer.participantId} (${peer.signalRssi} dBm)`}
             >
-              •
+              {isNormalBt ? <Bluetooth className="h-3.5 w-3.5" /> : <Shield className="h-3.5 w-3.5" />}
             </button>
           );
         })}
@@ -85,6 +91,9 @@ export function RadarDisplay({
 
       <p className="mt-3 text-xs font-semibold text-ink dark:text-off-white">
         {isScanning ? t('radar.scanningActive') : t('radar.scanningIdle')}
+      </p>
+      <p className="mt-0.5 text-center text-[10px] text-stone dark:text-dark-text-secondary">
+        {t('ui.radarProximityDisclaimer', 'Proximity rings are RSSI-based estimates, not exact compass directions or GPS.')}
       </p>
       {participants.length === 0 && (
         <p className="mt-1 text-center text-xs text-stone dark:text-dark-text-secondary">

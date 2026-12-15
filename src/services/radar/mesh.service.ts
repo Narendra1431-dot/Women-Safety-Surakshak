@@ -56,6 +56,7 @@ export function createVerifiedParticipant(params: {
 }): RadarParticipant {
   return {
     participantId: params.participantId,
+    deviceCategory: 'surakshak_user',
     signalRssi: params.signalRssi,
     signalStrengthLabel: classifySignalStrength(params.signalRssi),
     approxMeters: estimateApproximateMeters(params.signalRssi),
@@ -66,6 +67,31 @@ export function createVerifiedParticipant(params: {
     bearingDegrees: deriveParticipantBearing(params.participantId),
     lastSeenAt: Date.now(),
   };
+}
+
+export function createNormalBluetoothDevice(params: {
+  deviceId: string;
+  signalRssi: number;
+}): RadarParticipant {
+  return {
+    participantId: params.deviceId,
+    deviceCategory: 'normal_bluetooth',
+    signalRssi: params.signalRssi,
+    signalStrengthLabel: classifySignalStrength(params.signalRssi),
+    approxMeters: estimateApproximateMeters(params.signalRssi),
+    transport: 'ble',
+    connectionStatus: 'discovered',
+    consentApproved: false,
+    hopCount: 1,
+    bearingDegrees: deriveParticipantBearing(params.deviceId),
+    lastSeenAt: Date.now(),
+  };
+}
+
+export function canSendConsentedMessage(participant: RadarParticipant | undefined): boolean {
+  if (!participant) return false;
+  if (participant.deviceCategory === 'normal_bluetooth') return false;
+  return participant.consentApproved && participant.connectionStatus === 'connected';
 }
 
 function toBase64(bytes: Uint8Array): string {

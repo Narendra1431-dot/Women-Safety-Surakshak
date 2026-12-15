@@ -1,4 +1,7 @@
+import React from 'react';
+import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RadarDisplay } from '@/components/radar/RadarDisplay';
 
 const { mockState, mockListeners, sendBleRadarPacketMock } = vi.hoisted(() => ({
   mockState: { isAndroid: false },
@@ -67,6 +70,11 @@ import {
   signBleEmergencyPayload,
   verifyBleEmergencyPayload,
 } from '@/services/radar/ble-protocol';
+import {
+  canSendConsentedMessage,
+  createNormalBluetoothDevice,
+  createVerifiedParticipant,
+} from '@/services/radar/mesh.service';
 import { probeBrowserBluetoothStatus } from '@/services/radar/radar.service';
 import { useRadarStore } from '@/stores/radar.store';
 
@@ -197,5 +205,63 @@ describe('Surakshak BLE Protocol, Integrity & Replay Protection', () => {
     mockListeners.get('onBluetoothStateChanged')?.({ supported: true, enabled: false });
     expect(useRadarStore.getState().bluetoothStatus).toBe('disabled');
     expect(useRadarStore.getState().scanState).toBe('idle');
+  });
+
+  it('classifies Normal Bluetooth (grey) vs Surakshak User (green/blue) and enforces consent-based messaging', async () => {
+    const normalBt = createNormalBluetoothDevice({ deviceId: 'BT-A1B2C3', signalRssi: -72 });
+    const surakshakPeer = createVerifiedParticipant({
+      participantId: 'WS-USER11',
+      signalRssi: -60,
+      transport: 'ble',
+      connectionStatus: 'awaiting_consent',
+    });
+    const connectedPeer = createVerifiedParticipant({
+      participantId: 'WS-USER22',
+      signalRssi: -55,
+      transport: 'ble',
+      connectionStatus: 'connected',
+    });
+
+    expect(canSendConsentedMessage(normalBt)).toBe(false);
+    expect(canSendConsentedMessage(surakshakPeer)).toBe(false);
+    expect(canSendConsentedMessage(connectedPeer)).toBe(true);
+
+    useRadarStore.setState({ participants: [normalBt, surakshakPeer, connectedPeer] });
+
+    // Requesting connection on normal_bluetooth must do nothing
+    useRadarStore.getState().requestPeerConnection('BT-A1B2C3');
+    expect(
+      useRadarStore.getState().participants.find((p) => p.participantId === 'BT-A1B2C3')?.connectionStatus,
+    ).toBe('discovered');
+
+    // Sending direct alert to normal_bluetooth must be blocked
+    await useRadarStore.getState().sendDirectPeerAlert({
+      participantId: 'BT-A1B2C3',
+      language: 'en',
+      latitude: 17.385,
+      longitude: 78.486,
+    });
+    expect(useRadarStore.getState().bleDeliveryNote).toMatch(/Cannot send Surakshak alert/i);
+
+    // Consented message to unapproved Surakshak user must be rejected
+    const unapprovedRes = await useRadarStore.getState().sendConsentedPeerMessage({
+      participantId: 'WS-USER11',
+      text: 'Hello',
+    });
+    expect(unapprovedRes).toEqual({ sent: false, reason: 'consent_required' });
+
+    // Visual distinction on RadarDisplay: grey for normal_bluetooth, blue/green for Surakshak users
+    render(
+      React.createElement(RadarDisplay, {
+        scanState: 'scanning',
+        participants: [normalBt, surakshakPeer, connectedPeer],
+      }),
+    );
+    const greyBlip = screen.getByTestId('radar-blip-BT-A1B2C3');
+    const blueBlip = screen.getByTestId('radar-blip-WS-USER11');
+    const greenBlip = screen.getByTestId('radar-blip-WS-USER22');
+    expect(greyBlip.className).toContain('bg-slate-500');
+    expect(blueBlip.className).toContain('bg-blue-600');
+    expect(greenBlip.className).toContain('bg-forest-green');
   });
 });

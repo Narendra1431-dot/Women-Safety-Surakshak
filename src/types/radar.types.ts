@@ -25,8 +25,11 @@ export type MeshAckStatus =
   | 'failed'
   | 'cancelled';
 
+export type RadarDeviceCategory = 'surakshak_user' | 'normal_bluetooth';
+
 export interface RadarParticipant {
   participantId: string;
+  deviceCategory?: RadarDeviceCategory;
   signalRssi: number;
   signalStrengthLabel: 'strong' | 'medium' | 'weak';
   approxMeters: number | null;

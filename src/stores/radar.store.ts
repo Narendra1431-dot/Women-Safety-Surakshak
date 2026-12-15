@@ -11,7 +11,11 @@ import {
   signBleEmergencyPayload,
   verifyBleEmergencyPayload,
 } from '@/services/radar/ble-protocol';
-import { generateAnonymousParticipantId } from '@/services/radar/mesh.service';
+import {
+  canSendConsentedMessage,
+  deriveParticipantBearing,
+  generateAnonymousParticipantId,
+} from '@/services/radar/mesh.service';
 import {
   isInternetOnline,
   loadWebRadarCapabilities,
@@ -86,6 +90,7 @@ interface RadarState {
   receivedAlerts: ReceivedBleAlert[];
   bleDeliveryNote: string | null;
   blePeripheralSupported: boolean | null;
+  leCodedPhySupported: boolean | null;
   peerDeliveryStates: Record<string, BlePeerDeliveryState>;
   customMessage: string;
   lastError: string | null;
@@ -110,6 +115,10 @@ interface RadarState {
     longitude: number | null;
     accuracy?: number | null;
   }) => Promise<void>;
+  sendConsentedPeerMessage: (params: {
+    participantId: string;
+    text: string;
+  }) => Promise<{ sent: boolean; reason?: string }>;
   sendEmergencyAlert: (params: {
     senderName: string;
     language: Language;
@@ -135,6 +144,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   receivedAlerts: [],
   bleDeliveryNote: null,
   blePeripheralSupported: null,
+  leCodedPhySupported: null,
   peerDeliveryStates: {},
   customMessage: DEFAULT_MESH_ALERT_MESSAGE,
   lastError: null,
@@ -178,7 +188,10 @@ export const useRadarStore = create<RadarState>((set, get) => ({
           });
         });
         void SurakshakNative.addListener('onBlePeerDiscovered', (peer) => {
-          blePeerAddresses.set(peer.participantId, peer.address);
+          const category = peer.deviceCategory ?? 'surakshak_user';
+          if (category === 'surakshak_user' && peer.address) {
+            blePeerAddresses.set(peer.participantId, peer.address);
+          }
           set((state) => {
             const existing = state.participants.find((p) => p.participantId === peer.participantId);
             const strength = peer.rssi >= -62 ? 'strong' : peer.rssi >= -78 ? 'medium' : 'weak';
@@ -201,6 +214,13 @@ export const useRadarStore = create<RadarState>((set, get) => ({
                 ),
               };
             }
+            // Cap normal_bluetooth entries at 20 to protect battery and React rendering
+            if (
+              category === 'normal_bluetooth' &&
+              state.participants.filter((p) => p.deviceCategory === 'normal_bluetooth').length >= 20
+            ) {
+              return state;
+            }
             return {
               peerDeliveryStates: {
                 ...state.peerDeliveryStates,
@@ -210,14 +230,15 @@ export const useRadarStore = create<RadarState>((set, get) => ({
                 ...state.participants,
                 {
                   participantId: peer.participantId,
+                  deviceCategory: category,
                   signalRssi: peer.rssi,
                   signalStrengthLabel: strength,
                   approxMeters,
                   transport: 'ble',
-                  connectionStatus: 'awaiting_consent',
+                  connectionStatus: category === 'normal_bluetooth' ? 'discovered' : 'awaiting_consent',
                   consentApproved: false,
                   hopCount: 1,
-                  bearingDegrees: 45,
+                  bearingDegrees: deriveParticipantBearing(peer.participantId),
                   lastSeenAt: Date.now(),
                 },
               ],
@@ -306,6 +327,7 @@ export const useRadarStore = create<RadarState>((set, get) => ({
         internetConnected: isInternetOnline(),
         scanState: scanRes.started ? 'scanning' : 'idle',
         blePeripheralSupported: peripheralSupported,
+        leCodedPhySupported: postPermBt.leCodedPhySupported ?? false,
         lastError:
           scanRes.error ??
           (!peripheralSupported
@@ -376,23 +398,26 @@ export const useRadarStore = create<RadarState>((set, get) => ({
 
   requestPeerConnection: (participantId: string): void => {
     set((state) => ({
-      participants: state.participants.map((p) =>
-        p.participantId === participantId ? { ...p, connectionStatus: 'requested' } : p,
-      ),
+      participants: state.participants.map((p) => {
+        if (p.participantId !== participantId) return p;
+        if (p.deviceCategory === 'normal_bluetooth') return p;
+        if (p.connectionStatus === 'requested' || p.connectionStatus === 'connected') return p;
+        return { ...p, connectionStatus: 'requested' };
+      }),
     }));
   },
 
   respondPeerConnection: (participantId: string, accepted: boolean): void => {
     set((state) => ({
-      participants: state.participants.map((p) =>
-        p.participantId === participantId
-          ? {
-              ...p,
-              connectionStatus: accepted ? 'connected' : 'declined',
-              consentApproved: accepted,
-            }
-          : p,
-      ),
+      participants: state.participants.map((p) => {
+        if (p.participantId !== participantId) return p;
+        if (p.deviceCategory === 'normal_bluetooth') return p;
+        return {
+          ...p,
+          connectionStatus: accepted ? 'connected' : 'declined',
+          consentApproved: accepted,
+        };
+      }),
     }));
   },
 
@@ -419,6 +444,37 @@ export const useRadarStore = create<RadarState>((set, get) => ({
     });
   },
 
+  sendConsentedPeerMessage: async ({ participantId, text }): Promise<{ sent: boolean; reason?: string }> => {
+    const state = get();
+    const peer = state.participants.find((p) => p.participantId === participantId);
+    if (!canSendConsentedMessage(peer)) {
+      return { sent: false, reason: 'consent_required' };
+    }
+    const cleanText = text.trim();
+    if (!cleanText) {
+      return { sent: false, reason: 'empty_message' };
+    }
+    if (isAndroidNativeApp()) {
+      const addr = blePeerAddresses.get(participantId);
+      if (!addr) return { sent: false, reason: 'peer_address_unavailable' };
+      const payload = JSON.stringify(
+        signBleEmergencyPayload({
+          type: 'SURAKSHAK_BLE_SOS',
+          alertId: `msg_${Date.now()}_${state.anonymousId}`,
+          senderId: state.anonymousId,
+          message: cleanText,
+          latitude: null,
+          longitude: null,
+          accuracy: null,
+          timestamp: Date.now(),
+        }),
+      );
+      const res = await SurakshakNative.sendBleRadarPacket({ address: addr, payload });
+      return { sent: res.sent, reason: res.error };
+    }
+    return { sent: false, reason: 'native_ble_required' };
+  },
+
   sendDirectPeerAlert: async ({
     participantId,
     language,
@@ -428,6 +484,13 @@ export const useRadarStore = create<RadarState>((set, get) => ({
   }): Promise<void> => {
     const now = Date.now();
     const state = get();
+    const targetPeer = state.participants.find((p) => p.participantId === participantId);
+    if (targetPeer?.deviceCategory === 'normal_bluetooth') {
+      set({
+        bleDeliveryNote: `Cannot send Surakshak alert to anonymous Normal Bluetooth device ${participantId}.`,
+      });
+      return;
+    }
     const alertId = `alert_${now}_${state.anonymousId}`;
     const emergencyMsg = 'I am here. I need emergency help. Please contact me and help.';
     const payload = JSON.stringify(

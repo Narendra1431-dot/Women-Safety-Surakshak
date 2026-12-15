@@ -168,6 +168,8 @@ export interface SurakshakNativePluginInterface {
     scannerAvailable?: boolean;
     blePeripheralSupported?: boolean;
     multipleAdvSupported?: boolean;
+    leCodedPhySupported?: boolean;
+    le2MPhySupported?: boolean;
     locationPermissionGranted?: boolean;
     locationServicesEnabled?: boolean;
   }>;
@@ -251,7 +253,12 @@ export interface SurakshakNativePluginInterface {
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBlePeerDiscovered',
-    listenerFunc: (data: { participantId: string; address: string; rssi: number }) => void,
+    listenerFunc: (data: {
+      participantId: string;
+      address: string;
+      rssi: number;
+      deviceCategory?: 'surakshak_user' | 'normal_bluetooth';
+    }) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'onBleScanError',

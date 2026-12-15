@@ -1659,6 +1659,12 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         val locationServicesEnabled = try {
             lm != null && (lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
         } catch (_: Exception) { false }
+        val leCodedPhySupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            adapter?.isLeCodedPhySupported ?: false
+        } else false
+        val le2MPhySupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            adapter?.isLe2MPhySupported ?: false
+        } else false
         call.resolve(
             JSObject()
                 .put("supported", supported)
@@ -1668,6 +1674,8 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
                 .put("scannerAvailable", adapter?.bluetoothLeScanner != null)
                 .put("blePeripheralSupported", adapter?.bluetoothLeAdvertiser != null)
                 .put("multipleAdvSupported", adapter?.isMultipleAdvertisementSupported ?: false)
+                .put("leCodedPhySupported", leCodedPhySupported)
+                .put("le2MPhySupported", le2MPhySupported)
                 .put("locationPermissionGranted", locationPermissionGranted)
                 .put("locationServicesEnabled", locationServicesEnabled)
         )
@@ -1733,58 +1741,80 @@ class SurakshakNativePlugin : Plugin(), TextToSpeech.OnInitListener {
         bleScanner = scanner
 
         val serviceUuid = ParcelUuid(UUID.fromString("6b8e5f10-4d3a-4e12-9f50-574f4d454e53"))
-        val filter = ScanFilter.Builder().setServiceUuid(serviceUuid).build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val lastEmittedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-        fun handleScanResult(result: ScanResult?, requireUuidCheck: Boolean) {
+        fun anonymizeAddress(addr: String): String {
+            return try {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(addr.toByteArray(Charsets.UTF_8))
+                val hex = digest.take(3).joinToString("") { "%02X".format(it) }
+                "BT-$hex"
+            } catch (_: Exception) {
+                "BT-${addr.replace(":", "").takeLast(6).uppercase()}"
+            }
+        }
+
+        fun handleScanResult(result: ScanResult?) {
             val dev = result?.device ?: return
             val addr = dev.address ?: return
+            val now = System.currentTimeMillis()
+            val prevEmit = lastEmittedAt[addr] ?: 0L
+            if (now - prevEmit < 1500L) {
+                return
+            }
+            lastEmittedAt[addr] = now
+
             val record = result.scanRecord
             val serviceData = record?.getServiceData(serviceUuid)
             val hasServiceUuid = record?.serviceUuids?.contains(serviceUuid) == true
-            if (requireUuidCheck && !hasServiceUuid && serviceData == null) {
-                return
+            val isSurakshak = hasServiceUuid || serviceData != null
+
+            if (isSurakshak) {
+                discoveredBleDevices[addr] = dev
+                discoveredBleTimestamps[addr] = now
+                val rawAdvId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.removePrefix("WS1|")?.trim()
+                val advertisedId = rawAdvId?.takeIf { it.isNotEmpty() }
+                val suffix = addr.replace(":", "").takeLast(8).uppercase()
+                val participantId = advertisedId ?: "WS-$suffix"
+                notifyListeners(
+                    "onBlePeerDiscovered",
+                    JSObject()
+                        .put("participantId", participantId)
+                        .put("address", addr)
+                        .put("rssi", result.rssi)
+                        .put("deviceCategory", "surakshak_user")
+                )
+            } else {
+                // Normal Bluetooth LE device: strictly anonymized, never stored for GATT messaging
+                val anonId = anonymizeAddress(addr)
+                notifyListeners(
+                    "onBlePeerDiscovered",
+                    JSObject()
+                        .put("participantId", anonId)
+                        .put("address", "")
+                        .put("rssi", result.rssi)
+                        .put("deviceCategory", "normal_bluetooth")
+                )
             }
-            discoveredBleDevices[addr] = dev
-            discoveredBleTimestamps[addr] = System.currentTimeMillis()
-            val rawAdvId = serviceData?.let { String(it, Charsets.UTF_8).trim() }?.removePrefix("WS1|")?.trim()
-            val advertisedId = rawAdvId?.takeIf { it.isNotEmpty() }
-            val suffix = addr.replace(":", "").takeLast(8).uppercase()
-            val participantId = advertisedId ?: "WS-$suffix"
-            notifyListeners(
-                "onBlePeerDiscovered",
-                JSObject()
-                    .put("participantId", participantId)
-                    .put("address", addr)
-                    .put("rssi", result.rssi)
-            )
         }
 
-        var usingUnfilteredFallback = false
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                handleScanResult(result, usingUnfilteredFallback)
+                handleScanResult(result)
             }
 
             override fun onBatchScanResults(results: MutableList<ScanResult>?) {
-                results?.forEach { handleScanResult(it, usingUnfilteredFallback) }
+                results?.forEach { handleScanResult(it) }
             }
 
             override fun onScanFailed(errorCode: Int) {
-                if (errorCode == SCAN_FAILED_FEATURE_UNSUPPORTED && !usingUnfilteredFallback) {
-                    usingUnfilteredFallback = true
-                    try {
-                        scanner.stopScan(this)
-                        scanner.startScan(null, settings, this)
-                        return
-                    } catch (_: Exception) {}
-                }
                 notifyListeners("onBleScanError", JSObject().put("code", errorCode))
             }
         }
         bleScanCallback = cb
         try {
-            scanner.startScan(listOf(filter), settings, cb)
+            scanner.startScan(null, settings, cb)
             // Respect Android background scanning limits with a 25s scan window
             val timeoutRun = Runnable {
                 if (bleScanCallback === cb) {
