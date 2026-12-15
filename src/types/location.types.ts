@@ -106,8 +106,11 @@ export interface NearbyPlace {
   openingHoursText?: string;
   distanceKm: number;
   phoneNumber?: string;
+  website?: string;
   category?: HelpCategory;
   source?: 'google_places' | 'openstreetmap' | 'nominatim';
+  attribution?: string;
+  retrievedAt?: number;
 }
 
 export interface UnsafeArea {

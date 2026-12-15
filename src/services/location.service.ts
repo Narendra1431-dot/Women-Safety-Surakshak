@@ -8,9 +8,61 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ] as const;
-const NEARBY_CLIENT_CACHE = new Map<string, { expiresAt: number; places: NearbyPlace[] }>();
+const NEARBY_CLIENT_CACHE = new Map<
+  string,
+  { expiresAt: number; retrievedAt: number; source: string; places: NearbyPlace[] }
+>();
+const IN_FLIGHT_NEARBY_REQUESTS = new Map<string, Promise<NearbyPlace[]>>();
+const PROVIDER_CIRCUITS = new Map<string, { failures: number; openUntil: number }>();
+let lastNearbyHelpMeta: { cached: boolean; retrievedAt: number | null; source: string | null } = {
+  cached: false,
+  retrievedAt: null,
+  source: null,
+};
 const NEARBY_SEARCH_RADIUS_METERS = 10000;
 const NEARBY_TIMEOUT_MS = 50_000;
+
+export function getLastNearbyHelpMeta(): {
+  cached: boolean;
+  retrievedAt: number | null;
+  source: string | null;
+} {
+  return { ...lastNearbyHelpMeta };
+}
+
+function isCircuitOpen(endpoint: string): boolean {
+  const entry = PROVIDER_CIRCUITS.get(endpoint);
+  if (!entry) return false;
+  if (Date.now() > entry.openUntil) {
+    PROVIDER_CIRCUITS.delete(endpoint);
+    return false;
+  }
+  return entry.failures >= 3;
+}
+
+function recordProviderSuccess(endpoint: string): void {
+  PROVIDER_CIRCUITS.delete(endpoint);
+}
+
+function recordProviderFailure(endpoint: string): void {
+  const prev = PROVIDER_CIRCUITS.get(endpoint) ?? { failures: 0, openUntil: 0 };
+  const failures = prev.failures + 1;
+  PROVIDER_CIRCUITS.set(endpoint, {
+    failures,
+    openUntil: failures >= 3 ? Date.now() + 60_000 : prev.openUntil,
+  });
+}
+
+function storeNearbyCache(cacheKey: string, places: NearbyPlace[], source: string): void {
+  const retrievedAt = Date.now();
+  NEARBY_CLIENT_CACHE.set(cacheKey, {
+    expiresAt: retrievedAt + 60_000,
+    retrievedAt,
+    source,
+    places,
+  });
+  lastNearbyHelpMeta = { cached: false, retrievedAt, source };
+}
 
 interface OverpassElement {
   id: number;
@@ -335,6 +387,9 @@ function inferCategory(
  */
 export function clearNearbyHelpCache(): void {
   NEARBY_CLIENT_CACHE.clear();
+  PROVIDER_CIRCUITS.clear();
+  IN_FLIGHT_NEARBY_REQUESTS.clear();
+  lastNearbyHelpMeta = { cached: false, retrievedAt: null, source: null };
 }
 
 export async function fetchRealNearbyHelpPlaces(
@@ -359,7 +414,15 @@ export async function fetchRealNearbyHelpPlaces(
   const cacheKey = `${latitude.toFixed(3)}:${longitude.toFixed(3)}:${safeRadius}`;
   const cached = !isTestEnv ? NEARBY_CLIENT_CACHE.get(cacheKey) : undefined;
   if (cached && cached.expiresAt > Date.now()) {
+    lastNearbyHelpMeta = {
+      cached: true,
+      retrievedAt: cached.retrievedAt,
+      source: cached.source,
+    };
     return cached.places;
+  }
+  if (!isTestEnv && !externalSignal && IN_FLIGHT_NEARBY_REQUESTS.has(cacheKey)) {
+    return IN_FLIGHT_NEARBY_REQUESTS.get(cacheKey)!;
   }
 
   const query = `[out:json][timeout:20];(node["amenity"~"^(police|hospital|clinic|doctors|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant|cafe|fast_food)$"](around:${safeRadius},${latitude},${longitude});way["amenity"~"^(police|hospital|clinic|fire_station|pharmacy|social_facility|fuel|bus_station|restaurant)$"](around:${safeRadius},${latitude},${longitude});node["shop"~"^(supermarket|convenience|grocery|greengrocer|dairy|bakery|confectionery|pastry|chemist|department_store|mall|general)$"](around:${safeRadius},${latitude},${longitude});way["shop"~"^(supermarket|convenience|bakery|department_store|mall)$"](around:${safeRadius},${latitude},${longitude});node["highway"="bus_stop"](around:${safeRadius},${latitude},${longitude});node["public_transport"~"^(platform|station)$"](around:${safeRadius},${latitude},${longitude});node["railway"~"^(station|subway_entrance)$"](around:${safeRadius},${latitude},${longitude});node["emergency"="ambulance_station"](around:${safeRadius},${latitude},${longitude}););out center 300;`;
@@ -402,8 +465,11 @@ export async function fetchRealNearbyHelpPlaces(
         openingHoursText: opening,
         distanceKm: Number(getDistanceKm(latitude, longitude, lat, lon).toFixed(2)),
         phoneNumber: el.tags?.phone ?? el.tags?.['contact:phone'] ?? undefined,
+        website: el.tags?.website ?? el.tags?.['contact:website'] ?? undefined,
         category,
         source: 'openstreetmap',
+        attribution: '© OpenStreetMap contributors',
+        retrievedAt: Date.now(),
       });
     }
 
@@ -429,14 +495,14 @@ export async function fetchRealNearbyHelpPlaces(
         };
         if (Array.isArray(apiPayload.places)) {
           if (apiPayload.places.length > 0) {
-            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: apiPayload.places });
+            storeNearbyCache(cacheKey, apiPayload.places, 'backend_api');
           }
           return apiPayload.places;
         }
         if (Array.isArray(apiPayload.elements)) {
           const parsed = parseOverpassElements(apiPayload.elements);
           if (parsed.length > 0) {
-            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: parsed });
+            storeNearbyCache(cacheKey, parsed, 'openstreetmap');
           }
           return parsed;
         }
@@ -461,7 +527,7 @@ export async function fetchRealNearbyHelpPlaces(
             const parsedJson = JSON.parse(nativeRes.rawJson) as OverpassResponse;
             const parsedPlaces = parseOverpassElements(parsedJson.elements ?? []);
             if (parsedPlaces.length > 0) {
-              NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: parsedPlaces });
+              storeNearbyCache(cacheKey, parsedPlaces, 'openstreetmap');
               return parsedPlaces;
             }
           }
@@ -477,9 +543,10 @@ export async function fetchRealNearbyHelpPlaces(
                 distanceKm: Number(getDistanceKm(latitude, longitude, p.latitude, p.longitude).toFixed(2)),
                 category: p.category as HelpCategory,
                 source: 'openstreetmap' as const,
+                attribution: '© OpenStreetMap contributors',
               }))
               .sort((a, b) => a.distanceKm - b.distanceKm);
-            NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: mapped });
+            storeNearbyCache(cacheKey, mapped, 'openstreetmap');
             return mapped;
           }
           if (nativeRes.lastHttpStatus && nativeRes.lastHttpStatus !== 200) {
@@ -500,6 +567,7 @@ export async function fetchRealNearbyHelpPlaces(
 
     let lastHttpStatus: number | null = null;
     for (const endpoint of OVERPASS_ENDPOINTS) {
+      if (!isTestEnv && isCircuitOpen(endpoint)) continue;
       try {
         const response = await fetch(endpoint, {
           method: 'POST',
@@ -509,22 +577,34 @@ export async function fetchRealNearbyHelpPlaces(
         });
         if (!response.ok) {
           lastHttpStatus = response.status;
+          recordProviderFailure(endpoint);
           continue;
         }
         const ct = response.headers?.get('content-type') ?? '';
         if (ct.includes('text/html') || ct.includes('xml')) {
+          recordProviderFailure(endpoint);
           continue;
         }
         const payload = (await response.json()) as OverpassResponse;
         if (payload.error || !Array.isArray(payload.elements)) {
+          recordProviderFailure(endpoint);
           continue;
         }
+        recordProviderSuccess(endpoint);
         const overpassResults = parseOverpassElements(payload.elements);
         if (overpassResults.length > 0) {
-          NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: overpassResults });
+          const retrievedAt = Date.now();
+          NEARBY_CLIENT_CACHE.set(cacheKey, {
+            expiresAt: retrievedAt + 60_000,
+            retrievedAt,
+            source: 'openstreetmap',
+            places: overpassResults,
+          });
+          lastNearbyHelpMeta = { cached: false, retrievedAt, source: 'openstreetmap' };
           return overpassResults;
         }
       } catch (err) {
+        recordProviderFailure(endpoint);
         if (controller.signal.aborted) throw err;
       }
     }
@@ -585,7 +665,7 @@ export async function fetchRealNearbyHelpPlaces(
     }
     if (nomResults.length > 0) {
       const sorted = nomResults.sort((a, b) => a.distanceKm - b.distanceKm);
-      NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: sorted });
+      storeNearbyCache(cacheKey, sorted, 'nominatim');
       return sorted;
     }
 
@@ -638,7 +718,7 @@ export async function fetchRealNearbyHelpPlaces(
     }
     if (photonResults.length > 0) {
       const sorted = photonResults.sort((a, b) => a.distanceKm - b.distanceKm);
-      NEARBY_CLIENT_CACHE.set(cacheKey, { expiresAt: Date.now() + 60_000, places: sorted });
+      storeNearbyCache(cacheKey, sorted, 'openstreetmap');
       return sorted;
     }
 

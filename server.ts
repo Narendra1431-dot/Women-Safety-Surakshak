@@ -806,7 +806,21 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
     res.status(201).json({ escalation: stored, deduplicated: false });
   });
 
-  const nearbyCache = new Map<string, { expiresAt: number; payload: { source: string; projectNumber: string | null; places: NearbyPlaceDto[] } }>();
+  const nearbyCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      payload: {
+        source: string;
+        radiusMeters?: number;
+        projectNumber: string | null;
+        cached?: boolean;
+        retrievedAt?: number;
+        emptyReason?: string;
+        places: NearbyPlaceDto[];
+      };
+    }
+  >();
 
   router.get('/nearby-help', async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
@@ -817,19 +831,23 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
         ? rawRadius
         : DEFAULT_SEARCH_RADIUS_METERS;
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-      res.status(400).json({ error: 'Valid lat and lng query parameters are required.' });
+      res.status(400).json({
+        error: 'Valid lat and lng query parameters are required.',
+        code: 'LOCATION_INVALID',
+      });
       return;
     }
 
     const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}:${radiusMeters}`;
     const cached = nearbyCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      res.json(cached.payload);
+      res.json({ ...cached.payload, cached: true });
       return;
     }
 
     const apiKey = process.env.GOOGLE_API_KEY?.trim();
     const projectNumber = process.env.GOOGLE_CLOUD_PROJECT_NUMBER?.trim();
+    const retrievedAt = Date.now();
 
     if (apiKey && !apiKey.startsWith('MY_')) {
       const gPlaces = await fetchFromGooglePlaces(lat, lng, radiusMeters, apiKey, projectNumber);
@@ -838,6 +856,8 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
           source: 'google_places',
           radiusMeters,
           projectNumber: projectNumber ?? null,
+          cached: false,
+          retrievedAt,
           places: gPlaces,
         };
         nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
@@ -848,37 +868,30 @@ export function createApiRouter(options?: { tokenVerifier?: TokenVerifier }): ex
 
     try {
       const osmPlaces = await fetchFromOverpass(lat, lng, radiusMeters);
-      if (osmPlaces.length > 0) {
-        const payload = {
-          source: 'openstreetmap',
-          radiusMeters,
-          projectNumber: projectNumber ?? null,
-          places: osmPlaces,
-        };
-        nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
-        res.json(payload);
-        return;
-      }
-    } catch {
-      // Fall through to Nominatim OSM bounded search
-    }
-
-    try {
-      const nomPlaces = await fetchFromNominatim(lat, lng, radiusMeters);
       const payload = {
-        source: 'nominatim',
+        source: 'openstreetmap',
         radiusMeters,
         projectNumber: projectNumber ?? null,
-        places: nomPlaces,
+        cached: false,
+        retrievedAt,
+        emptyReason: osmPlaces.length === 0 ? 'NO_NEARBY_RESULTS' : undefined,
+        places: osmPlaces,
       };
-      if (nomPlaces.length > 0) {
+      if (osmPlaces.length > 0) {
         nearbyCache.set(cacheKey, { expiresAt: Date.now() + 120_000, payload });
       }
       res.json(payload);
-    } catch {
+      return;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : '';
+      const code = errMsg.includes('429')
+        ? 'PROVIDER_RATE_LIMITED'
+        : errMsg.toLowerCase().includes('abort') || errMsg.toLowerCase().includes('timeout')
+          ? 'PROVIDER_TIMEOUT'
+          : 'PROVIDER_UNAVAILABLE';
       res.status(503).json({
         error: 'Unable to load nearby locations right now. Please try again.',
-        code: 'UPSTREAM_UNAVAILABLE',
+        code,
       });
     }
   });

@@ -57,6 +57,7 @@ import {
   type DestinationSearchResult,
   fetchRealNearbyHelpPlaces,
   fetchRouteSummary,
+  getLastNearbyHelpMeta,
   requestFreshLocation,
   type RouteSummary,
   searchDestinations,
@@ -195,6 +196,7 @@ export function MapScreen({
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [nearbyLastUpdatedAt, setNearbyLastUpdatedAt] = useState<number | null>(null);
+  const [nearbyIsCached, setNearbyIsCached] = useState(false);
   const [selectedPlace, setSelectedPlace] = useState<NearbyPlace | null>(null);
   const [nearbyVisibleCount, setNearbyVisibleCount] = useState(25);
   const [savedPlaceIds, setSavedPlaceIds] = useState<string[]>(() => {
@@ -251,8 +253,10 @@ export function MapScreen({
           nearbyRadiusMeters,
         );
         if (!signal?.aborted) {
+          const meta = getLastNearbyHelpMeta();
           setNearbyAllPlaces(places);
-          setNearbyLastUpdatedAt(Date.now());
+          setNearbyIsCached(meta.cached);
+          setNearbyLastUpdatedAt(meta.retrievedAt ?? Date.now());
         }
       } catch (err) {
         if (signal?.aborted) return;
@@ -1034,9 +1038,14 @@ export function MapScreen({
               </p>
               <p className="mt-0.5 text-[10px] text-stone dark:text-dark-text-secondary">
                 {nearbyLastUpdatedAt
-                  ? `${nearbyPlaces.length} results • Updated ${formatTimestamp(new Date(nearbyLastUpdatedAt))}`
-                  : 'Uses your current GPS'}
+                  ? `${nearbyIsCached ? t('ui.nearbyCachedBadge', 'Cached') : t('ui.nearbyLiveBadge', 'Live')} • ${nearbyPlaces.length} results • ${formatTimestamp(new Date(nearbyLastUpdatedAt))}`
+                  : t('ui.nearbyUsingGps', 'Using your current GPS')}
               </p>
+              {currentLocation?.accuracy !== undefined && currentLocation.accuracy > 500 && (
+                <p className="mt-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                  {t('ui.nearbyLowAccuracyNotice', { meters: Math.round(currentLocation.accuracy) })}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-1" aria-label="Search radius">
               {RADIUS_OPTIONS_KM.map((km) => {

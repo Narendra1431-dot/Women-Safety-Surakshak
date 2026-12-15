@@ -288,5 +288,29 @@ describe('BUG 20 — Nirbhay Help: Show All Nearest Nearby Places', () => {
         'women_help_centre',
       ]),
     );
+    expect(places[0]?.attribution).toBe('© OpenStreetMap contributors');
+  });
+
+  it('displays low GPS accuracy warning when accuracy > 500m', async () => {
+    useLocationStore.setState({
+      currentLocation: {
+        latitude: 17.385,
+        longitude: 78.486,
+        accuracy: 850,
+        timestamp: Date.now(),
+      },
+      locationSource: 'last_known',
+      gpsStatus: 'last_known',
+      gpsError: null,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ elements: [] }), { status: 200 })),
+    );
+
+    render(<MapScreen defaultOpenHelp />);
+    await waitFor(() => {
+      expect(screen.getByText(/Low GPS accuracy \(±850 m\)/i)).toBeInTheDocument();
+    });
   });
 });

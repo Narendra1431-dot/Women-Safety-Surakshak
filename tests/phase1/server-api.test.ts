@@ -132,4 +132,11 @@ describe('Phase 1 — Express API (/api/sos/events & /api/incidents)', () => {
     });
     expect(aliceDelete.status).toBe(200);
   });
+
+  it('rejects invalid GPS coordinates on /api/nearby-help with LOCATION_INVALID', async () => {
+    const res = await fetch(`${baseUrl}/nearby-help?lat=invalid&lng=78.486`);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe('LOCATION_INVALID');
+  });
 });
